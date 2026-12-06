@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import rawJson from "@/data/atlas.json";
 import {
   clampScale,
+  continentHighlightMeshes,
+  continentOf,
+  countryContinentHighlightMeshes,
   dragRotate,
   hitTest,
   lerpAngle,
@@ -14,6 +17,34 @@ import {
   type Item,
   type LonLat,
 } from "@/lib/globe";
+
+function packedMeshCentroids(meshes: Float32Array[]): LonLat[] {
+  const out: LonLat[] = [];
+  for (const mesh of meshes) {
+    const verts = mesh.length / 3;
+    if (!verts) continue;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (let i = 0; i < mesh.length; i += 3) {
+      sx += mesh[i];
+      sy += mesh[i + 1];
+      sz += mesh[i + 2];
+    }
+    const x = sx / verts;
+    const y = sy / verts;
+    const z = sz / verts;
+    out.push([(Math.atan2(y, x) * 180) / Math.PI, (Math.asin(z) * 180) / Math.PI]);
+  }
+  return out;
+}
+
+function meshesNear(meshes: Float32Array[], lon: number, lat: number, toleranceDeg = 7): boolean {
+  for (const [vLon, vLat] of packedMeshCentroids(meshes)) {
+    if (Math.hypot(vLon - lon, vLat - lat) <= toleranceDeg) return true;
+  }
+  return false;
+}
 
 const W = 400;
 const H = 400;
@@ -253,6 +284,49 @@ describe("view helpers", () => {
   it("lerpAngle takes the short way round the antimeridian", () => {
     expect(lerpAngle(170, -170, 0.5)).toBeCloseTo(180);
     expect(lerpAngle(0, 90, 0.5)).toBeCloseTo(45);
+  });
+});
+
+describe("continent highlight meshes", () => {
+  const MOSCOW: LonLat = [37.62, 55.75];
+  const VLADIVOSTOK: LonLat = [131.89, 43.12];
+  const THRACE: LonLat = [26.56, 41.68];
+  const ANKARA: LonLat = [32.85, 39.93];
+
+  it("splits Russia and Turkey like continentOf for tap scoring", () => {
+    const rus = world.countries.find((c) => c.id === "country:rus");
+    const tur = world.countries.find((c) => c.id === "country:tur");
+    expect(rus && tur).toBeTruthy();
+    expect(continentOf(rus!, MOSCOW)).toBe("Europe");
+    expect(continentOf(rus!, VLADIVOSTOK)).toBe("Asia");
+    expect(continentOf(tur!, THRACE)).toBe("Europe");
+    expect(continentOf(tur!, ANKARA)).toBe("Asia");
+
+    const europeRus = countryContinentHighlightMeshes("country:rus", "Europe");
+    const asiaRus = countryContinentHighlightMeshes("country:rus", "Asia");
+    const europeTur = countryContinentHighlightMeshes("country:tur", "Europe");
+    const asiaTur = countryContinentHighlightMeshes("country:tur", "Asia");
+    expect(europeRus.length).toBeGreaterThan(0);
+    expect(asiaRus.length).toBeGreaterThan(0);
+    expect(europeTur.length).toBeGreaterThan(0);
+    expect(asiaTur.length).toBeGreaterThan(0);
+    expect(Math.max(...packedMeshCentroids(europeRus).map((c) => c[0]))).toBeLessThanOrEqual(60);
+    expect(Math.min(...packedMeshCentroids(asiaRus).map((c) => c[0]))).toBeGreaterThan(60);
+    expect(meshesNear(europeTur, THRACE[0], THRACE[1])).toBe(true);
+    expect(meshesNear(asiaTur, ANKARA[0], ANKARA[1])).toBe(true);
+    for (const c of packedMeshCentroids(europeTur)) {
+      expect(continentOf(tur!, c)).toBe("Europe");
+    }
+    for (const c of packedMeshCentroids(asiaTur)) {
+      expect(continentOf(tur!, c)).toBe("Asia");
+    }
+    for (const c of packedMeshCentroids(europeRus)) {
+      expect(continentOf(rus!, c)).toBe("Europe");
+    }
+    for (const c of packedMeshCentroids(asiaRus)) {
+      expect(continentOf(rus!, c)).toBe("Asia");
+    }
+    expect(continentHighlightMeshes("Europe").length).toBeGreaterThan(europeRus.length);
   });
 });
 

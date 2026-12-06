@@ -412,17 +412,40 @@ export let world!: World;
 
 let worldLoad: Promise<World> | null = null;
 
+let importAtlas: () => Promise<{ default: unknown }> = () => import("@/data/atlas.json");
+
+/** @internal Override atlas import in tests. */
+export function setAtlasImporterForTests(importer: () => Promise<{ default: unknown }>) {
+  importAtlas = importer;
+}
+
 /** Load atlas data in a separate chunk; call once before using the globe. */
 export function loadWorld(): Promise<World> {
   if (world) return Promise.resolve(world);
   if (!worldLoad) {
-    worldLoad = import("@/data/atlas.json").then((mod) => {
-      world = buildWorld(parseAtlas(mod.default));
-      initMeshes(world);
-      return world;
-    });
+    worldLoad = importAtlas()
+      .then((mod) => {
+        world = buildWorld(parseAtlas(mod.default));
+        initMeshes(world);
+        return world;
+      })
+      .catch((error) => {
+        worldLoad = null;
+        throw error;
+      });
   }
   return worldLoad;
+}
+
+/** Clear a failed or partial load so {@link loadWorld} can fetch the atlas chunk again. */
+export function resetWorldLoad() {
+  worldLoad = null;
+}
+
+/** @internal Reset loaded world state in tests. */
+export function resetWorldStateForTests() {
+  worldLoad = null;
+  world = undefined as unknown as World;
 }
 
 const RAD = Math.PI / 180;
@@ -827,12 +850,132 @@ function contains(geometry: Geom, ll: LonLat) {
   return geoContains(featureOf(geometry), ll);
 }
 
-function continentOf(country: Country, ll: LonLat): string | null {
+export function continentOf(country: Country, ll: LonLat): string | null {
   if (country.continent === "Antarctica" || country.name === "Antarctica") return "Antarctica";
   if (country.continent === "Seven seas (open ocean)") return null;
   if (country.id === "country:rus") return ll[0] > 60 ? "Asia" : "Europe";
   if (country.id === "country:tur") return ll[0] < 29 && ll[1] > 40.5 ? "Europe" : "Asia";
   return country.continent;
+}
+
+function splitCountryNeedsContinentMesh(country: Country) {
+  return country.id === "country:rus" || country.id === "country:tur";
+}
+
+function openRing(ring: LonLat[]): LonLat[] {
+  if (ring.length < 2) return ring;
+  const end = ring[ring.length - 1];
+  if (ring[0][0] === end[0] && ring[0][1] === end[1]) return ring.slice(0, -1);
+  return ring;
+}
+
+function closeRing(pts: LonLat[]): LonLat[] {
+  if (pts.length < 3) return [];
+  return [...pts, pts[0]];
+}
+
+function intersectLon(a: LonLat, b: LonLat, lon: number): LonLat {
+  const dLon = b[0] - a[0];
+  const t = Math.abs(dLon) < 1e-9 ? 0.5 : (lon - a[0]) / dLon;
+  return [lon, a[1] + t * (b[1] - a[1])];
+}
+
+function intersectLat(a: LonLat, b: LonLat, lat: number): LonLat {
+  const dLat = b[1] - a[1];
+  const t = Math.abs(dLat) < 1e-9 ? 0.5 : (lat - a[1]) / dLat;
+  return [a[0] + t * (b[0] - a[0]), lat];
+}
+
+function clipRing(
+  ring: LonLat[],
+  inside: (ll: LonLat) => boolean,
+  cross: (a: LonLat, b: LonLat) => LonLat,
+): LonLat[] {
+  const pts = openRing(ring);
+  const out: LonLat[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const curr = pts[i];
+    const next = pts[(i + 1) % pts.length];
+    const currIn = inside(curr);
+    const nextIn = inside(next);
+    if (currIn) out.push(curr);
+    if (currIn !== nextIn) out.push(cross(curr, next));
+  }
+  return closeRing(out);
+}
+
+function clipRingLon(ring: LonLat[], lon: number, keepWest: boolean): LonLat[] {
+  return clipRing(
+    ring,
+    (ll) => (keepWest ? ll[0] <= lon : ll[0] >= lon),
+    (a, b) => intersectLon(a, b, lon),
+  );
+}
+
+/** Fan-split a ring; each triangle is kept when its centroid scores for {@link continentName}. */
+function packFanForContinent(country: Country, geometry: Geom, continentName: string): Float32Array[] {
+  const meshes: Float32Array[] = [];
+  for (const ring of ringsOf(geometry)) {
+    const closed = closeRing(openRing(ring));
+    if (closed.length < 4) continue;
+    for (let i = 1; i < closed.length - 2; i++) {
+      const tri: LonLat[] = [closed[0], closed[i], closed[i + 1]];
+      const centroid: LonLat = [
+        (tri[0][0] + tri[1][0] + tri[2][0]) / 3,
+        (tri[0][1] + tri[1][1] + tri[2][1]) / 3,
+      ];
+      if (continentOf(country, centroid) !== continentName) continue;
+      meshes.push(...packGeom({ type: "Polygon", coordinates: [tri] }));
+    }
+  }
+  return meshes;
+}
+
+function packGeomForContinent(country: Country, geometry: Geom, continentName: string): Float32Array[] {
+  if (country.id === "country:rus") {
+    const meshes: Float32Array[] = [];
+    const keepWest = continentName === "Europe";
+    for (const ring of ringsOf(geometry)) {
+      const clipped = clipRingLon(ring, 60, keepWest);
+      if (clipped.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [clipped] }));
+    }
+    return meshes;
+  }
+
+  if (country.id === "country:tur" && continentName === "Europe") {
+    const meshes: Float32Array[] = [];
+    for (const ring of ringsOf(geometry)) {
+      let clipped = clipRingLon(ring, 29, true);
+      clipped = clipRing(clipped, (ll) => ll[1] >= 40.5, (a, b) => intersectLat(a, b, 40.5));
+      if (clipped.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [clipped] }));
+    }
+    return meshes;
+  }
+
+  if (country.id === "country:tur") return packFanForContinent(country, geometry, continentName);
+
+  return packFanForContinent(country, geometry, continentName);
+}
+
+/** Land meshes for one split country (Russia / Turkey) on a continent highlight. */
+export function countryContinentHighlightMeshes(countryId: string, continentName: string): Float32Array[] {
+  const country = world.countries.find((c) => c.id === countryId);
+  if (!country || !splitCountryNeedsContinentMesh(country)) return [];
+  return packGeomForContinent(country, country.geometry, continentName);
+}
+
+/** Land meshes drawn when a continent is highlighted (splits Russia and Turkey like tap scoring). */
+export function continentHighlightMeshes(continentName: string): Float32Array[] {
+  const meshes: Float32Array[] = [];
+  for (const c of world.countries) {
+    if (c.aliasOf) continue;
+    if (splitCountryNeedsContinentMesh(c)) {
+      meshes.push(...packGeomForContinent(c, c.geometry, continentName));
+      continue;
+    }
+    if (continentOf(c, c.anchor) === continentName) meshes.push(...(countryMesh.get(c.id) ?? []));
+  }
+  return meshes;
 }
 
 function continentItem(name: string | null) {
@@ -1236,11 +1379,7 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: Ge
   const stroke = "#8fd7b0";
 
   if (item.kind === "continent") {
-    const meshes: Float32Array[] = [];
-    for (const c of world.countries) {
-      if (c.aliasOf) continue;
-      if (continentOf(c, c.anchor) === item.name) meshes.push(...(countryMesh.get(c.id) ?? []));
-    }
+    const meshes = continentHighlightMeshes(item.name);
     fillGeomFast(ctx, meshes, eye, fill);
     strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
     return;
