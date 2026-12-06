@@ -110,6 +110,20 @@ describe("parseMemory", () => {
     expect(parseMemory(JSON.stringify(saved))).toEqual(saved);
     expect(parseMemory('{"byId":{"a":{"c":1,"w":0}}}')).toEqual({ byId: { a: { c: 1, w: 0 } }, bestStreak: 0, streak: 0, rounds: 0 });
   });
+
+  it("drops corrupt stats so sampling never sees NaN weights", () => {
+    expect(parseMemory('{"byId":{"a":{"c":"x","w":0}}}')).toEqual(EMPTY);
+    expect(parseMemory('{"byId":{"a":{"c":1,"w":NaN}}}')).toEqual({ byId: {}, bestStreak: 0, streak: 0, rounds: 0 });
+    expect(parseMemory('{"byId":{"good":{"c":2,"w":1},"bad":{"c":-1,"w":0}}}')).toEqual({
+      byId: { good: { c: 2, w: 1 } },
+      bestStreak: 0,
+      streak: 0,
+      rounds: 0,
+    });
+    const m = parseMemory('{"byId":{"a":{"c":1,"w":0}},"bestStreak":null,"streak":-3,"rounds":"nope"}');
+    expect(m).toEqual({ byId: { a: { c: 1, w: 0 } }, bestStreak: 0, streak: 0, rounds: 0 });
+    expect(weightedSample([A, B], m, 1, () => 0)).toEqual([A]);
+  });
 });
 
 describe("weightedSample", () => {

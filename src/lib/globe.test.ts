@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { clampScale, dragRotate, hitTest, lerpAngle, makeProjection, onGlobe, world, type Item, type LonLat } from "@/lib/globe";
+import {
+  clampScale,
+  dragRotate,
+  hitTest,
+  lerpAngle,
+  lonLatScreen,
+  makeProjection,
+  onGlobe,
+  world,
+  type Item,
+  type LonLat,
+} from "@/lib/globe";
 
 const W = 400;
 const H = 400;
@@ -120,6 +131,13 @@ describe("hitTest: lines and points", () => {
   it("a tap in the middle of a lake is the lake", () => {
     expect(tap("lake:lake-erie", [-81.3, 42.1], 4)).toEqual({ status: "correct" });
   });
+
+  it("a river tap far from the line is wrong, not ambiguous", () => {
+    const nile = item("river:nile");
+    const hit = tap("river:nile", SAHARA, 2, nile.anchor);
+    expect(hit.status).toBe("wrong");
+    expect(hit).not.toEqual({ status: "ambiguous" });
+  });
 });
 
 describe("hitTest: taps in the void around the globe", () => {
@@ -149,6 +167,58 @@ describe("hitTest: taps in the void around the globe", () => {
 
   it("a tap on the globe itself is still scored", () => {
     expect(hitTest(item("ocean:atlantic-ocean"), projection, 200, 200).status).not.toBe("off");
+  });
+});
+
+describe("dragRotate (play-mode globe turn)", () => {
+  it("changes on-screen position of a volcano anchor like pointer drag", () => {
+    const base = BASE;
+    const view = { rotate: [-115, -8] as [number, number], scale: base, base };
+    const agung: LonLat = [115.508, -8.343];
+    const before = lonLatScreen(makeProjection(W, H, view), agung[0], agung[1]);
+    view.rotate = dragRotate(view.rotate, 48, 28, view.scale);
+    const after = lonLatScreen(makeProjection(W, H, view), agung[0], agung[1]);
+    expect(before).not.toBeNull();
+    expect(after).not.toBeNull();
+    expect(Math.hypot(before![0] - after![0], before![1] - after![1])).toBeGreaterThan(8);
+  });
+});
+
+describe("lonLatScreen overlays track rotation", () => {
+  const FUJI: LonLat = [138.727, 35.361];
+  const MALTA: LonLat = [14.3754, 35.9375];
+  const AGUNG: LonLat = [115.508, -8.343];
+
+  it.each([
+    ["Mount Agung", AGUNG],
+    ["Fuji", FUJI],
+    ["Malta", MALTA],
+  ])("moves the %s marker when the globe rotates", (_name, place) => {
+    const viewA: [number, number] = [-place[0] + 25, -place[1]];
+    const viewB: [number, number] = [-place[0] - 25, Math.max(-82, Math.min(82, -place[1] + 10))];
+    const pA = makeProjection(W, H, { rotate: viewA, scale: BASE, base: BASE });
+    const pB = makeProjection(W, H, { rotate: viewB, scale: BASE, base: BASE });
+    const a = lonLatScreen(pA, place[0], place[1]);
+    const b = lonLatScreen(pB, place[0], place[1]);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    const dist = Math.hypot(a![0] - b![0], a![1] - b![1]);
+    expect(dist).toBeGreaterThan(12);
+  });
+
+  it("hides markers on the far side of the globe", () => {
+    const projection = makeProjection(W, H, { rotate: [80, -35], scale: BASE, base: BASE });
+    expect(lonLatScreen(projection, FUJI[0], FUJI[1])).toBeNull();
+  });
+
+  it("places a tap where the drawn volcano marker sits after rotation", () => {
+    const volcano = item("volcano:fuji");
+    const rotate: [number, number] = [-138, -35];
+    const projection = makeProjection(W, H, { rotate, scale: BASE * 6, base: BASE });
+    const screen = lonLatScreen(projection, volcano.anchor[0], volcano.anchor[1]);
+    expect(screen).not.toBeNull();
+    const hit = hitTest(volcano, projection, screen![0], screen![1]);
+    expect(hit).toEqual({ status: "correct" });
   });
 });
 

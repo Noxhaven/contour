@@ -6,6 +6,8 @@ import {
   drawScene,
   hitTest,
   lerpAngle,
+  loadWorld,
+  lonLatScreen,
   makeProjection,
   world,
   type Item,
@@ -102,9 +104,11 @@ export function ContourApp() {
   const flight = useRef<{ from: [number, number]; to: [number, number]; start: number } | null>(null);
   const dirty = useRef(true);
   const kickRef = useRef<() => void>(() => {});
+  const loopRunning = useRef(false);
 
   const [memory, setMemory] = useState<Memory>(EMPTY);
   const [hydrated, setHydrated] = useState(false);
+  const [mapReady, setMapReady] = useState(false);
   const [phase, setPhase] = useState<"home" | "play" | "result">("home");
   const [round, setRound] = useState<Round | null>(null);
   const [lock, setLock] = useState<Lock | null>(null);
@@ -123,6 +127,24 @@ export function ContourApp() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    loadWorld()
+      .then(() => {
+        if (!cancelled) setMapReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) setMapReady(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (mapReady) kickRef.current();
+  }, [mapReady]);
+
+  useEffect(() => {
     if (!hydrated) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(memory));
@@ -132,6 +154,7 @@ export function ContourApp() {
   }, [memory, hydrated]);
 
   const paint = useCallback(() => {
+    if (!mapReady) return;
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     if (!canvas || !wrap) return;
@@ -146,7 +169,7 @@ export function ContourApp() {
       canvas.width = bw;
       canvas.height = bh;
     }
-    const ctx = canvas.getContext("2d", { alpha: true, desynchronized: true });
+    const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const base = Math.min(width, height) * 0.46;
@@ -162,31 +185,29 @@ export function ContourApp() {
     const label = labelRef.current;
     const anchor = labelAnchor.current;
     if (label) {
-      const point = anchor ? projection(anchor) : null;
+      const point = anchor ? lonLatScreen(projection, anchor[0], anchor[1]) : null;
       if (!point) label.style.opacity = "0";
       else {
         label.style.opacity = "1";
         label.style.transform = `translate(${point[0]}px, ${point[1]}px) translate(-50%, -130%)`;
       }
     }
-  }, []);
+  }, [mapReady]);
 
   paintRef.current = paint;
 
   useEffect(() => {
+    if (!mapReady) return;
     const wrap = wrapRef.current;
     if (!wrap) return;
     const observer = new ResizeObserver(() => kickRef.current());
     observer.observe(wrap);
     kickRef.current();
     return () => observer.disconnect();
-  }, []);
+  }, [mapReady]);
 
   useEffect(() => {
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    spinning.current = phase === "home" && !reduced;
     let frame = 0;
-    let running = false;
     let last = performance.now();
     const loop = (now: number) => {
       const dt = Math.min(32, now - last);
@@ -207,21 +228,27 @@ export function ContourApp() {
         paintRef.current();
         dirty.current = false;
       }
-      if (spinning.current || flight.current) frame = requestAnimationFrame(loop);
-      else running = false;
+      if (spinning.current || flight.current || dirty.current) frame = requestAnimationFrame(loop);
+      else loopRunning.current = false;
     };
     kickRef.current = () => {
       dirty.current = true;
-      if (running) return;
-      running = true;
+      if (loopRunning.current) return;
+      loopRunning.current = true;
       last = performance.now();
       frame = requestAnimationFrame(loop);
     };
     kickRef.current();
     return () => {
-      running = false;
+      loopRunning.current = false;
       cancelAnimationFrame(frame);
     };
+  }, []);
+
+  useEffect(() => {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    spinning.current = phase === "home" && !reduced;
+    kickRef.current();
   }, [phase]);
 
   const current = round?.items[round.index] ?? null;
@@ -328,6 +355,7 @@ export function ContourApp() {
   }
 
   useEffect(() => {
+    if (!mapReady) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const pointers = new Map<number, { x: number; y: number }>();
@@ -371,12 +399,18 @@ export function ContourApp() {
           spinning.current = false;
           flight.current = null;
           viewRef.current.rotate = dragRotate(viewRef.current.rotate, dx, dy, viewRef.current.scale);
+          dirty.current = true;
+          paintRef.current();
+          dirty.current = false;
           kickRef.current();
         }
       } else if (pointers.size >= 2) {
         const [a, b] = [...pointers.values()];
         const dist = Math.hypot(a.x - b.x, a.y - b.y);
         viewRef.current.scale = clampScale(scale0 * (dist / pinch0), viewRef.current.base);
+        dirty.current = true;
+        paintRef.current();
+        dirty.current = false;
         kickRef.current();
       }
     };
@@ -413,7 +447,7 @@ export function ContourApp() {
       canvas.removeEventListener("pointercancel", up);
       canvas.removeEventListener("wheel", wheel);
     };
-  }, []);
+  }, [mapReady]);
 
   const answerRef = useRef(answer);
   answerRef.current = answer;
@@ -479,6 +513,15 @@ export function ContourApp() {
   })();
 
   const misses = phase === "result" && round ? round.items.filter((item, index) => round.turns[index] && !round.turns[index].ok) : [];
+
+  if (!mapReady) {
+    return (
+      <main className="flex h-dvh flex-col items-center justify-center gap-2 bg-bg text-fg">
+        <p className="font-display text-xl">Contour</p>
+        <p className="text-sm text-muted">Loading map…</p>
+      </main>
+    );
+  }
 
   return (
     <main className="flex h-dvh flex-col overflow-hidden bg-bg text-fg select-none">
