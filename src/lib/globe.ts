@@ -619,7 +619,6 @@ export type Hit =
   | { status: "correct" }
   | { status: "wrong"; picked: Item | null };
 
-/** True when (x, y) lands on the globe's disc. d3's invert clamps outside points to the limb. */
 export function onGlobe(projection: GeoProjection, x: number, y: number) {
   const [tx, ty] = projection.translate();
   return Math.hypot(x - tx, y - ty) <= projection.scale();
@@ -662,8 +661,6 @@ function identifyCountry(
   const scale = projection.scale();
   const targetMicro = target ? world.micros.some((m) => m.id === target.id) : false;
   const inside = countryContaining(ll);
-  // A tap inside a real country polygon only counts as a microstate when it lands almost on it
-  // (a tap in Nice is France, not Monaco). Over open water the wider cap still helps small islands.
   const capKm = targetMicro ? 90 : inside ? MICRO_INLAND_KM : 36;
   let nearest: Micro | null = null;
   let nearestKm = Infinity;

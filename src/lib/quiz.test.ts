@@ -19,7 +19,6 @@ const mk = (id: string, kind: Item["kind"] = "country"): Item => ({ id, kind, na
 const A = mk("a");
 const B = mk("b");
 
-/** Deterministic random numbers that cycle through a list. */
 const seq = (...values: number[]) => {
   let i = 0;
   return () => values[i++ % values.length];
@@ -133,9 +132,7 @@ describe("weightedSample", () => {
     let m: Memory = EMPTY;
     for (let i = 0; i < 6; i++) m = recordAnswer(m, B, false);
     for (let i = 0; i < 6; i++) m = recordAnswer(m, A, true);
-    // weights: A = 1, B = 13. A roll of 0.2 of the total (14) lands in B.
     expect(weightedSample(pool, m, 1, () => 0.2)[0].id).toBe("b");
-    // A roll at the very start lands in A.
     expect(weightedSample(pool, m, 1, () => 0.01)[0].id).toBe("a");
   });
 });

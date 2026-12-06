@@ -11,7 +11,6 @@ const item = (id: string) => {
   return found as Item;
 };
 
-/** Screen position of a place when the globe is centred on `center` (default: the place itself). */
 function view(place: LonLat, zoom = 1, center: LonLat = place) {
   const projection = makeProjection(W, H, { rotate: [-center[0], -center[1]], scale: BASE * zoom, base: BASE });
   const point = projection(place);
@@ -104,6 +103,17 @@ describe("hitTest: oceans, seas and land", () => {
     expect(tap("continent:south-america", [-52, -10])).toEqual({ status: "correct" });
     const hit = tap("continent:africa", [-52, -10]);
     expect(hit.status === "wrong" && hit.picked?.id).toBe("continent:south-america");
+  });
+
+  it("splits Russia and Turkey by where the tap lands, not by a single continent label", () => {
+    expect(tap("continent:europe", [37.62, 55.75])).toEqual({ status: "correct" });
+    const vladivostok = tap("continent:europe", [131.89, 43.12]);
+    expect(vladivostok.status === "wrong" && vladivostok.picked?.id).toBe("continent:asia");
+    expect(tap("continent:asia", [131.89, 43.12])).toEqual({ status: "correct" });
+
+    expect(tap("continent:europe", [26.56, 41.68])).toEqual({ status: "correct" });
+    const ankara = tap("continent:europe", [32.85, 39.93]);
+    expect(ankara.status === "wrong" && ankara.picked?.id).toBe("continent:asia");
   });
 });
 

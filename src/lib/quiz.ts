@@ -71,7 +71,6 @@ export function parseMemory(raw: string | null): Memory {
   }
 }
 
-/** Unseen items are weighted 1.7; each past miss adds 2, so weak spots come up more. */
 export function weightOf(memory: Memory, item: Item) {
   const stat = memory.byId[item.id];
   if (!stat) return 1.7;
@@ -114,7 +113,6 @@ export function makeItems(cat: CatId, memory: Memory, items: Item[] = world.item
   return weightedSample(pool, memory, Math.min(10, pool.length), rng);
 }
 
-/** Lifetime accuracy (0-100) over the given items, or null if none were ever answered. */
 export function accuracy(memory: Memory, items: Item[]) {
   let correct = 0;
   let wrong = 0;
@@ -128,7 +126,6 @@ export function accuracy(memory: Memory, items: Item[]) {
   return total ? Math.round((100 * correct) / total) : null;
 }
 
-/** A tap that was judged right or wrong. */
 export function recordAnswer(prev: Memory, item: Item, ok: boolean): Memory {
   const stat = prev.byId[item.id] ?? { c: 0, w: 0 };
   const streak = ok ? prev.streak + 1 : 0;
@@ -140,7 +137,6 @@ export function recordAnswer(prev: Memory, item: Item, ok: boolean): Memory {
   };
 }
 
-/** "Don't know": counts as a miss and breaks the streak. */
 export function recordReveal(prev: Memory, item: Item): Memory {
   const stat = prev.byId[item.id] ?? { c: 0, w: 0 };
   return {
