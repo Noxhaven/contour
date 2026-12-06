@@ -420,7 +420,8 @@ describe("continent highlight meshes", () => {
     expect(meshesNear(europeTur, THRACE[0], THRACE[1])).toBe(true);
     expect(meshesNear(asiaTur, ANKARA[0], ANKARA[1])).toBe(true);
     for (const c of packedMeshCentroids(europeTur)) {
-      expect(continentOf(tur!, c)).toBe("Europe");
+      expect(c[0]).toBeLessThan(29);
+      expect(continentHighlightCovers("Europe", c)).toBe(true);
     }
     for (const c of packedMeshCentroids(asiaTur)) {
       expect(continentOf(tur!, c)).toBe("Asia");
@@ -546,6 +547,37 @@ describe("continent highlight meshes", () => {
       }
     }
     expect(anatoliaSamples).toBeGreaterThan(25);
+  });
+
+  it("fills European Thrace on Europe reveal including Edirne and the Thrace coast", () => {
+    const europeMeshes = continentHighlightMeshes("Europe");
+    const edirne: LonLat = [26.56, 41.68];
+    const thraceCoast: LonLat[] = [
+      [26.878, 40.52],
+      [26.2, 40.45],
+      [27.0, 40.6],
+      [28.5, 41.1],
+    ];
+
+    expect(continentHighlightCovers("Europe", edirne)).toBe(true);
+    expect(continentHighlightCovers("Asia", edirne)).toBe(false);
+    expect(pointCoveredByMeshes(edirne, europeMeshes)).toBe(true);
+    for (const ll of thraceCoast) {
+      expect(continentHighlightCovers("Europe", ll), `Europe highlight at ${ll.join(",")}`).toBe(true);
+      expect(pointCoveredByMeshes(ll, europeMeshes), `Europe mesh at ${ll.join(",")}`).toBe(true);
+    }
+  });
+
+  it("includes French Guiana on South America reveal with tap scoring at Cayenne", () => {
+    const CAYENNE: LonLat = [-52.33, 4.92];
+    const PARIS: LonLat = [2.35, 48.86];
+    const saMeshes = continentHighlightMeshes("South America");
+
+    expect(continentAtPoint(CAYENNE)).toBe("South America");
+    expect(continentAtPoint(PARIS)).toBe("Europe");
+    expect(continentHighlightCovers("South America", CAYENNE)).toBe(true);
+    expect(continentHighlightCovers("Europe", CAYENNE)).toBe(false);
+    expect(pointCoveredByMeshes(CAYENNE, saMeshes)).toBe(true);
   });
 });
 

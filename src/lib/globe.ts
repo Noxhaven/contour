@@ -2,7 +2,6 @@ import {
   geoContains,
   geoDistance,
   geoOrthographic,
-  geoPath,
   type GeoProjection,
 } from "d3-geo";
 import polygonClipping from "polygon-clipping";
@@ -860,24 +859,34 @@ export function continentOf(country: Country, ll: LonLat): string | null {
   if (country.continent === "Seven seas (open ocean)") return null;
   if (country.id === "country:rus") return ll[0] > 60 ? "Asia" : "Europe";
   if (country.id === "country:tur") return ll[0] < 29 && ll[1] > 40.5 ? "Europe" : "Asia";
+  if (country.id === "country:fra" && frenchGuianaContains(country.geometry, ll)) return "South America";
   return country.continent;
 }
 
 function splitCountryNeedsContinentMesh(country: Country) {
-  return country.id === "country:rus" || country.id === "country:tur";
+  return country.id === "country:rus" || country.id === "country:tur" || country.id === "country:fra";
 }
 
 function appendClippedRing(meshes: Float32Array[], ring: LonLat[]) {
   if (ring.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [ring] }));
 }
 
-/** Planar lon/lat boxes for Russia / Turkey continent splits (same rules as {@link continentOf}). */
-const EUROPE_TURKEY_BOX: PcMultiPolygon = [[[
+/** Planar lon/lat box for Turkey (lon < 29, lat > 40.5) — matches {@link continentOf} for Asia complement. */
+const EUROPE_TURKEY_SCORING_BOX: PcMultiPolygon = [[[
   [-180, 40.5],
   [29, 40.5],
   [29, 90],
   [-180, 90],
   [-180, 40.5],
+]]];
+
+/** Slightly wider south edge so Thrace coast fills on Europe reveal without shrinking Asia. */
+const EUROPE_TURKEY_HIGHLIGHT_BOX: PcMultiPolygon = [[[
+  [-180, 40.15],
+  [29, 40.15],
+  [29, 90],
+  [-180, 90],
+  [-180, 40.15],
 ]]];
 
 const EUROPE_RUSSIA_BOX: PcMultiPolygon = [[[
@@ -925,6 +934,38 @@ function rewindPcPolygon(poly: [number, number][][]): [number, number][][] {
   });
 }
 
+function isFranceGuianaPolygon(poly: [number, number][][]): boolean {
+  const ring = poly[0];
+  if (!ring?.length) return false;
+  return Math.max(...ring.map((p) => p[0])) < -30;
+}
+
+function frenchGuianaPolygons(subject: PcMultiPolygon): PcMultiPolygon {
+  return subject.filter(isFranceGuianaPolygon);
+}
+
+function franceEuropePolygons(subject: PcMultiPolygon): PcMultiPolygon {
+  return subject.filter((poly) => !isFranceGuianaPolygon(poly));
+}
+
+function frenchGuianaContains(geometry: Geom, ll: LonLat): boolean {
+  for (const geom of geomsFromPcMulti(multiPolygonFromGeom(geometry).filter(isFranceGuianaPolygon))) {
+    if (geoContains(featureOf(geom), ll)) return true;
+  }
+  return false;
+}
+
+/** Thrace land fragment (European Turkey), west of the Bosphorus meridian. */
+function thracePolygons(subject: PcMultiPolygon): PcMultiPolygon {
+  return subject.filter((poly) => {
+    const ring = poly[0];
+    if (!ring?.length) return false;
+    const maxLon = Math.max(...ring.map((p) => p[0]));
+    const minLat = Math.min(...ring.map((p) => p[1]));
+    return maxLon <= 29.01 && minLat < 41.5 && minLat >= 40;
+  });
+}
+
 function geomsFromPcMulti(multi: PcMultiPolygon): Geom[] {
   const geoms: Geom[] = [];
   for (const poly of multi) {
@@ -942,7 +983,11 @@ function geomsFromPcMulti(multi: PcMultiPolygon): Geom[] {
 /** Non-overlapping Russia / Turkey highlight parts; only for Europe and Asia reveals. */
 function splitCountryHighlightGeometries(country: Country, continentName: string): Geom[] {
   if (!splitCountryNeedsContinentMesh(country)) return [];
-  if (continentName !== "Europe" && continentName !== "Asia") return [];
+  if (country.id === "country:fra") {
+    if (continentName !== "Europe" && continentName !== "South America") return [];
+  } else if (continentName !== "Europe" && continentName !== "Asia") {
+    return [];
+  }
 
   const subject = multiPolygonFromGeom(country.geometry);
 
@@ -953,9 +998,28 @@ function splitCountryHighlightGeometries(country: Country, continentName: string
 
   if (country.id === "country:tur") {
     if (continentName === "Europe") {
-      return geomsFromPcMulti(polygonClipping.intersection(subject, EUROPE_TURKEY_BOX) as PcMultiPolygon);
+      const clipped = polygonClipping.intersection(subject, EUROPE_TURKEY_HIGHLIGHT_BOX) as PcMultiPolygon;
+      const thrace = thracePolygons(subject);
+      const merged =
+        thrace.length > 0 ? (polygonClipping.union(clipped, thrace) as PcMultiPolygon) : clipped;
+      return geomsFromPcMulti(merged);
     }
-    return geomsFromPcMulti(polygonClipping.difference(subject, EUROPE_TURKEY_BOX) as PcMultiPolygon);
+    const thrace = thracePolygons(subject);
+    const europeShare =
+      thrace.length > 0
+        ? (polygonClipping.union(EUROPE_TURKEY_SCORING_BOX, thrace) as PcMultiPolygon)
+        : EUROPE_TURKEY_SCORING_BOX;
+    return geomsFromPcMulti(polygonClipping.difference(subject, europeShare) as PcMultiPolygon);
+  }
+
+  if (country.id === "country:fra") {
+    if (continentName === "South America") {
+      return geomsFromPcMulti(frenchGuianaPolygons(subject));
+    }
+    if (continentName === "Europe") {
+      return geomsFromPcMulti(franceEuropePolygons(subject));
+    }
+    return [];
   }
 
   return [];
@@ -1431,26 +1495,14 @@ function meshesFor(map: Map<string, Float32Array[]>, id: string) {
   return map.get(id) ?? [];
 }
 
-function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, projection: GeoProjection, item: Item) {
+function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: GeoProjection, item: Item) {
   const fill = "rgba(31, 138, 85, 0.38)";
   const stroke = "#8fd7b0";
 
   if (item.kind === "continent") {
-    const path = geoPath(projection, ctx);
-    const geoms = continentHighlightGeometries(item.name);
-    ctx.fillStyle = fill;
-    for (const geometry of geoms) {
-      ctx.beginPath();
-      path(featureOf(geometry));
-      ctx.fill();
-    }
-    ctx.beginPath();
-    for (const geometry of geoms) {
-      path(featureOf(geometry));
-    }
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = stroke;
-    ctx.stroke();
+    const meshes = continentHighlightMeshes(item.name);
+    fillGeomFast(ctx, meshes, eye, fill);
+    strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
     return;
   }
 
