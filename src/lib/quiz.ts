@@ -54,18 +54,34 @@ export function poolFor(cat: CatId, items: Item[] = world.items): Item[] {
   return items.filter((item) => kinds.includes(item.kind));
 }
 
+function finiteCounter(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return value;
+}
+
+function parseStat(raw: unknown): Stat | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = finiteCounter((raw as Stat).c);
+  const w = finiteCounter((raw as Stat).w);
+  if (c === null || w === null) return null;
+  return { c, w };
+}
+
 /** Parse what was saved in localStorage. Anything unusable becomes an empty memory. */
 export function parseMemory(raw: string | null): Memory {
   if (!raw) return EMPTY;
   try {
     const parsed = JSON.parse(raw) as Partial<Memory>;
-    if (!parsed || typeof parsed !== "object" || !parsed.byId) return EMPTY;
-    return {
-      byId: parsed.byId,
-      bestStreak: parsed.bestStreak ?? 0,
-      streak: parsed.streak ?? 0,
-      rounds: parsed.rounds ?? 0,
-    };
+    if (!parsed || typeof parsed !== "object" || !parsed.byId || typeof parsed.byId !== "object") return EMPTY;
+    const byId: Record<string, Stat> = {};
+    for (const [id, entry] of Object.entries(parsed.byId)) {
+      const stat = parseStat(entry);
+      if (stat) byId[id] = stat;
+    }
+    const bestStreak = finiteCounter(parsed.bestStreak) ?? 0;
+    const streak = finiteCounter(parsed.streak) ?? 0;
+    const rounds = finiteCounter(parsed.rounds) ?? 0;
+    return { byId, bestStreak, streak, rounds };
   } catch {
     return EMPTY;
   }

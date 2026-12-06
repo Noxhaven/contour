@@ -120,6 +120,13 @@ describe("hitTest: lines and points", () => {
   it("a tap in the middle of a lake is the lake", () => {
     expect(tap("lake:lake-erie", [-81.3, 42.1], 4)).toEqual({ status: "correct" });
   });
+
+  it("a river tap far from the line is wrong, not ambiguous", () => {
+    const nile = item("river:nile");
+    const hit = tap("river:nile", SAHARA, 2, nile.anchor);
+    expect(hit.status).toBe("wrong");
+    expect(hit).not.toEqual({ status: "ambiguous" });
+  });
 });
 
 describe("hitTest: taps in the void around the globe", () => {

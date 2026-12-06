@@ -4,7 +4,6 @@ import {
   geoOrthographic,
   type GeoProjection,
 } from "d3-geo";
-import rawJson from "@/data/atlas.json";
 
 export type LonLat = [number, number];
 
@@ -234,7 +233,22 @@ function buildWorld(raw: RawAtlas): World {
   return { countries, micros, rivers, lakes, seas, oceans, ranges, peaks, volcanoes, continents, items };
 }
 
-export const world: World = buildWorld(rawJson as RawAtlas);
+export let world!: World;
+
+let worldLoad: Promise<World> | null = null;
+
+/** Load atlas data in a separate chunk; call once before using the globe. */
+export function loadWorld(): Promise<World> {
+  if (world) return Promise.resolve(world);
+  if (!worldLoad) {
+    worldLoad = import("@/data/atlas.json").then((mod) => {
+      world = buildWorld(mod.default as RawAtlas);
+      initMeshes(world);
+      return world;
+    });
+  }
+  return worldLoad;
+}
 
 const RAD = Math.PI / 180;
 
@@ -297,37 +311,51 @@ const allRivers: Float32Array[] = [];
 const allSeas: Float32Array[] = [];
 const gratLines: Float32Array[] = [];
 
-for (const c of world.countries) {
-  const mesh = packGeom(c.geometry);
-  countryMesh.set(c.id, mesh);
-  allLand.push(...mesh);
-}
-for (const lake of world.lakes) {
-  const mesh = packGeom(lake.geometry);
-  lakeMesh.set(lake.id, mesh);
-  allLakes.push(...mesh);
-}
-for (const sea of world.seas) {
-  const mesh = packGeom(sea.geometry);
-  seaMesh.set(sea.id, mesh);
-  allSeas.push(...mesh);
-}
-for (const ocean of world.oceans) oceanMesh.set(ocean.id, packGeom(ocean.geometry));
-for (const river of world.rivers) {
-  const mesh = river.lines.filter((line) => line.length > 1).map(packLine);
-  riverMesh.set(river.id, mesh);
-  allRivers.push(...mesh);
-}
-for (const range of world.ranges) rangeMesh.set(range.id, [packLine(range.line)]);
-for (let lat = -80; lat <= 80; lat += 20) {
-  const line: LonLat[] = [];
-  for (let lon = -180; lon <= 180; lon += 3) line.push([lon, lat]);
-  gratLines.push(packLine(line));
-}
-for (let lon = -180; lon < 180; lon += 20) {
-  const line: LonLat[] = [];
-  for (let lat = -80; lat <= 80; lat += 3) line.push([lon, lat]);
-  gratLines.push(packLine(line));
+function initMeshes(w: World) {
+  countryMesh.clear();
+  lakeMesh.clear();
+  seaMesh.clear();
+  oceanMesh.clear();
+  riverMesh.clear();
+  rangeMesh.clear();
+  allLand.length = 0;
+  allLakes.length = 0;
+  allRivers.length = 0;
+  allSeas.length = 0;
+  gratLines.length = 0;
+
+  for (const c of w.countries) {
+    const mesh = packGeom(c.geometry);
+    countryMesh.set(c.id, mesh);
+    allLand.push(...mesh);
+  }
+  for (const lake of w.lakes) {
+    const mesh = packGeom(lake.geometry);
+    lakeMesh.set(lake.id, mesh);
+    allLakes.push(...mesh);
+  }
+  for (const sea of w.seas) {
+    const mesh = packGeom(sea.geometry);
+    seaMesh.set(sea.id, mesh);
+    allSeas.push(...mesh);
+  }
+  for (const ocean of w.oceans) oceanMesh.set(ocean.id, packGeom(ocean.geometry));
+  for (const river of w.rivers) {
+    const mesh = river.lines.filter((line) => line.length > 1).map(packLine);
+    riverMesh.set(river.id, mesh);
+    allRivers.push(...mesh);
+  }
+  for (const range of w.ranges) rangeMesh.set(range.id, [packLine(range.line)]);
+  for (let lat = -80; lat <= 80; lat += 20) {
+    const line: LonLat[] = [];
+    for (let lon = -180; lon <= 180; lon += 3) line.push([lon, lat]);
+    gratLines.push(packLine(line));
+  }
+  for (let lon = -180; lon < 180; lon += 20) {
+    const line: LonLat[] = [];
+    for (let lat = -80; lat <= 80; lat += 3) line.push([lon, lat]);
+    gratLines.push(packLine(line));
+  }
 }
 
 type Eye = { cl: number; sl: number; cp: number; sp: number; cx: number; cy: number; scale: number };
@@ -784,7 +812,7 @@ function identifyLines<T extends Item>(
     .sort((a, b) => a.dPx - b.dPx);
   if (!scored.length) return { status: "none" };
   const [first, second] = scored;
-  if (first.dKm > capKm) return { status: "ambiguous" };
+  if (first.dKm > capKm) return { status: "none" };
   if (second && second.dPx < 18 && second.dKm < capKm && second.dPx < first.dPx * 1.45) {
     return { status: "ambiguous" };
   }

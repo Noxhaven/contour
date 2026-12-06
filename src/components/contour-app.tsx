@@ -6,6 +6,7 @@ import {
   drawScene,
   hitTest,
   lerpAngle,
+  loadWorld,
   makeProjection,
   world,
   type Item,
@@ -105,6 +106,7 @@ export function ContourApp() {
 
   const [memory, setMemory] = useState<Memory>(EMPTY);
   const [hydrated, setHydrated] = useState(false);
+  const [mapReady, setMapReady] = useState(false);
   const [phase, setPhase] = useState<"home" | "play" | "result">("home");
   const [round, setRound] = useState<Round | null>(null);
   const [lock, setLock] = useState<Lock | null>(null);
@@ -123,6 +125,24 @@ export function ContourApp() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    loadWorld()
+      .then(() => {
+        if (!cancelled) setMapReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) setMapReady(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (mapReady) kickRef.current();
+  }, [mapReady]);
+
+  useEffect(() => {
     if (!hydrated) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(memory));
@@ -132,6 +152,7 @@ export function ContourApp() {
   }, [memory, hydrated]);
 
   const paint = useCallback(() => {
+    if (!mapReady) return;
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     if (!canvas || !wrap) return;
@@ -169,7 +190,7 @@ export function ContourApp() {
         label.style.transform = `translate(${point[0]}px, ${point[1]}px) translate(-50%, -130%)`;
       }
     }
-  }, []);
+  }, [mapReady]);
 
   paintRef.current = paint;
 
@@ -479,6 +500,15 @@ export function ContourApp() {
   })();
 
   const misses = phase === "result" && round ? round.items.filter((item, index) => round.turns[index] && !round.turns[index].ok) : [];
+
+  if (!mapReady) {
+    return (
+      <main className="flex h-dvh flex-col items-center justify-center gap-2 bg-bg text-fg">
+        <p className="font-display text-xl">Contour</p>
+        <p className="text-sm text-muted">Loading map…</p>
+      </main>
+    );
+  }
 
   return (
     <main className="flex h-dvh flex-col overflow-hidden bg-bg text-fg select-none">
