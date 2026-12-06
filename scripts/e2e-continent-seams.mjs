@@ -30,14 +30,41 @@ function isStrokeSeam(rgba) {
   return g > 200 && r >= 130 && r < 180 && b > 165;
 }
 
-function seamLineSamples(globe, width, height, anchor, lons, lat) {
-  const projection = globe.revealProjection(width, height, anchor);
+function seamLineSamples(globe, width, height, anchor, lons, lat, zoom = 1) {
+  const projection = globe.revealProjection(width, height, anchor, zoom);
   const pts = [];
   for (const lon of lons) {
     const p = globe.lonLatScreen(projection, lon, lat);
     if (p) pts.push(p);
   }
   return pts;
+}
+
+function isInternalBorderSeam(rgba) {
+  const [r, g, b, a] = rgba;
+  if (a < 180) return false;
+  if (isStrokeSeam(rgba)) return true;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  return max < 115 && max - min < 30;
+}
+
+async function zoomToMax(page) {
+  const box = await page.locator("canvas").boundingBox();
+  if (!box) throw new Error("canvas box missing");
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.52);
+  for (let i = 0; i < 38; i++) await page.mouse.wheel(0, -100);
+  await page.waitForTimeout(550);
+}
+
+async function assertNoBrightSeams(page, points, label) {
+  const pixels = await readCanvasPixels(page, points);
+  for (const px of pixels) {
+    if (isInternalBorderSeam(px)) {
+      throw new Error(`${label} internal border seam at rgb(${px.join(",")})`);
+    }
+  }
+  return pixels.length;
 }
 
 async function advanceIfLocked(page) {
@@ -162,5 +189,41 @@ for (const px of ataPixels) {
   if (isStrokeSeam(px)) throw new Error(`Antarctica antimeridian seam stroke at rgb(${px.join(",")})`);
 }
 
-console.log(`continent-seams-ok:na=${naFill}/${naLine.length},ata=${ataSamples.length}`);
+const europeAnchor = globe.world.continents.find((c) => c.name === "Europe")?.anchor ?? [14, 50];
+const asiaAnchor = globe.world.continents.find((c) => c.name === "Asia")?.anchor ?? [88, 42];
+const maxZoom = 8;
+
+await startContinentsRound();
+await revealContinent(page, "Europe");
+await zoomToMax(page);
+const plSkLine = seamLineSamples(
+  globe,
+  cssW,
+  cssH,
+  europeAnchor,
+  [16.8, 17.8, 18.8, 19.8, 20.8, 21.8],
+  49.05,
+  maxZoom,
+);
+if (plSkLine.length < 4) throw new Error("not enough Poland/Slovakia sample points");
+const euSamples = await assertNoBrightSeams(page, plSkLine, "Europe Poland/Slovakia");
+
+await startContinentsRound();
+await revealContinent(page, "Asia");
+await zoomToMax(page);
+const kzUzLine = seamLineSamples(
+  globe,
+  cssW,
+  cssH,
+  asiaAnchor,
+  [58, 59, 60, 61, 62],
+  43.2,
+  maxZoom,
+);
+if (kzUzLine.length < 4) throw new Error("not enough Kazakhstan/Uzbekistan sample points on screen");
+const asiaSamples = await assertNoBrightSeams(page, kzUzLine, "Asia Kazakhstan/Uzbekistan");
+
+console.log(
+  `continent-seams-ok:na=${naFill}/${naLine.length},ata=${ataSamples.length},eu=${euSamples},asia=${asiaSamples}`,
+);
 await browser.close();

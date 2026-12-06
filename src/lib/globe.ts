@@ -609,11 +609,12 @@ function initMeshes(w: World) {
 }
 
 /** Globe view after a quiz answer animates to an item anchor (matches contour-app). */
-export function revealProjection(width: number, height: number, anchor: LonLat): GeoProjection {
+export function revealProjection(width: number, height: number, anchor: LonLat, zoom = 1): GeoProjection {
   const base = Math.min(width, height) * 0.46;
+  const scale = clampScale(base * zoom, base);
   return makeProjection(width, height, {
     rotate: [-anchor[0], Math.max(-82, Math.min(82, -anchor[1]))],
-    scale: base,
+    scale,
     base,
   });
 }
@@ -1547,8 +1548,14 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: Ge
 
   if (item.kind === "continent") {
     const meshes = continentDrawMeshes(item.name);
-    fillGeomFast(ctx, meshes, eye, fill);
-    strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
+    if (meshes.length) {
+      // Per-part land + highlight hides country ink and antialiasing gaps between union polygons.
+      for (const mesh of meshes) {
+        fillGeomFast(ctx, [mesh], eye, LAND);
+        fillGeomFast(ctx, [mesh], eye, fill);
+      }
+      strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
+    }
     return;
   }
 
