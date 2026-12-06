@@ -2,6 +2,8 @@
 
 An unlabeled globe quiz. Nothing on the Earth is named: drag to turn it, pinch or scroll to zoom, then tap the mountain, river, sea or country you are asked for.
 
+**Play:** https://noxhaven.github.io/contour/
+
 426 places: continents, oceans, seas, countries (including the smallest island and microstates), rivers, lakes, mountain ranges, peaks and volcanoes. The game remembers what you miss (in your browser's `localStorage`) and asks those more often.
 
 ## Run
@@ -20,7 +22,7 @@ npm run build      # static site in dist/
 npm run preview    # serve dist/ locally
 ```
 
-It is a plain static Vite + React + TypeScript app. `dist/` can be hosted anywhere that serves static files.
+It is a plain static Vite + React + TypeScript app. The live site is on [GitHub Pages](https://noxhaven.github.io/contour/). `dist/` can also be hosted anywhere that serves static files.
 
 ## How it works
 
