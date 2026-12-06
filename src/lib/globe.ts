@@ -60,8 +60,6 @@ export type World = {
   items: Item[];
 };
 
-type RawGeom = { type: string; coordinates: Geom["coordinates"] };
-
 type RawAtlas = {
   land: {
     id: string;
@@ -70,17 +68,194 @@ type RawAtlas = {
     continent: string;
     quiz: boolean;
     aliasOf: string | null;
-    geometry: RawGeom;
+    geometry: Geom;
   }[];
   micros: { id: string; name: string; label: string; continent: string; lon: number; lat: number }[];
   rivers: { id: string; name: string; label: string; lines: LonLat[][]; anchor: LonLat }[];
-  lakes: { id: string; name: string; label: string; geometry: RawGeom; anchor: LonLat }[];
-  seas: { id: string; name: string; label: string; geometry: RawGeom; anchor: LonLat }[];
-  oceans: { id: string; name: string; label: string; geometry: RawGeom; anchor: LonLat }[];
+  lakes: { id: string; name: string; label: string; geometry: Geom; anchor: LonLat }[];
+  seas: { id: string; name: string; label: string; geometry: Geom; anchor: LonLat }[];
+  oceans: { id: string; name: string; label: string; geometry: Geom; anchor: LonLat }[];
   ranges: { id: string; name: string; label: string; line: LonLat[]; anchor: LonLat }[];
   peaks: { id: string; name: string; label: string; lon: number; lat: number; anchor: LonLat }[];
   volcanoes: { id: string; name: string; label: string; lon: number; lat: number; anchor: LonLat }[];
 };
+
+const ATLAS_LISTS = ["land", "micros", "rivers", "lakes", "seas", "oceans", "ranges", "peaks", "volcanoes"] as const;
+
+function atlasError(path: string, problem: string): never {
+  throw new Error(`atlas.json ${path}: ${problem}. Rebuild src/data/atlas.json with npm run build:atlas.`);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readString(obj: Record<string, unknown>, key: string, path: string): string {
+  const value = obj[key];
+  if (typeof value !== "string" || value.length === 0) atlasError(`${path}.${key}`, "expected a non-empty string");
+  return value;
+}
+
+function readDegrees(value: unknown, path: string, min: number, max: number, label: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    atlasError(path, `${label} must be a finite number from ${min} to ${max}`);
+  }
+  return value;
+}
+
+function readLonLat(value: unknown, path: string): LonLat {
+  if (!Array.isArray(value) || value.length < 2) atlasError(path, "expected [longitude, latitude]");
+  return [readDegrees(value[0], `${path}[0]`, -180, 180, "longitude"), readDegrees(value[1], `${path}[1]`, -90, 90, "latitude")];
+}
+
+function readPositions(value: unknown, path: string, min: number): LonLat[] {
+  if (!Array.isArray(value) || value.length < min) atlasError(path, `expected at least ${min} positions`);
+  return value.map((position, index) => readLonLat(position, `${path}[${index}]`));
+}
+
+function readGeometry(value: unknown, path: string): Geom {
+  if (!isRecord(value)) atlasError(path, "expected a geometry object");
+  if (value.type === "Polygon") {
+    if (!Array.isArray(value.coordinates) || value.coordinates.length === 0) atlasError(`${path}.coordinates`, "expected polygon rings");
+    return { type: "Polygon", coordinates: value.coordinates.map((ring, index) => readPositions(ring, `${path}.coordinates[${index}]`, 4)) };
+  }
+  if (value.type === "MultiPolygon") {
+    if (!Array.isArray(value.coordinates) || value.coordinates.length === 0) atlasError(`${path}.coordinates`, "expected polygons");
+    return {
+      type: "MultiPolygon",
+      coordinates: value.coordinates.map((poly, index) => {
+        if (!Array.isArray(poly) || poly.length === 0) atlasError(`${path}.coordinates[${index}]`, "expected rings");
+        return poly.map((ring, ringIndex) => readPositions(ring, `${path}.coordinates[${index}][${ringIndex}]`, 4));
+      }),
+    };
+  }
+  atlasError(`${path}.type`, 'expected "Polygon" or "MultiPolygon"');
+}
+
+function readNamed(entry: unknown, path: string) {
+  if (!isRecord(entry)) atlasError(path, "expected an object");
+  return { entry, id: readString(entry, "id", path), name: readString(entry, "name", path), label: readString(entry, "label", path) };
+}
+
+function uniqueIds(ids: string[], path: string) {
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) atlasError(path, `duplicate id "${id}". Ids must be unique so quiz items do not collide`);
+    seen.add(id);
+  }
+}
+
+export function parseAtlas(raw: unknown): RawAtlas {
+  if (!isRecord(raw)) atlasError("(root)", "expected an object");
+  for (const key of ATLAS_LISTS) {
+    if (!Array.isArray(raw[key]) || raw[key].length === 0) atlasError(key, "expected a non-empty array");
+  }
+
+  const land = (raw.land as unknown[]).map((entry, index) => {
+    const path = `land[${index}]`;
+    const named = readNamed(entry, path);
+    if (typeof named.entry.quiz !== "boolean") atlasError(`${path}.quiz`, "expected a boolean");
+    const alias = named.entry.aliasOf;
+    if (alias !== null && (typeof alias !== "string" || alias.length === 0)) atlasError(`${path}.aliasOf`, "expected a country id or null");
+    return {
+      id: named.id,
+      name: named.name,
+      label: named.label,
+      continent: readString(named.entry, "continent", path),
+      quiz: named.entry.quiz,
+      aliasOf: alias,
+      geometry: readGeometry(named.entry.geometry, `${path}.geometry`),
+    };
+  });
+  uniqueIds(land.map((country) => country.id), "land");
+  const landIds = new Set(land.map((country) => country.id));
+  for (const country of land) {
+    if (country.aliasOf !== null && !landIds.has(country.aliasOf)) {
+      atlasError(`land "${country.id}".aliasOf`, `unknown country id "${country.aliasOf}"`);
+    }
+  }
+
+  const micros = (raw.micros as unknown[]).map((entry, index) => {
+    const path = `micros[${index}]`;
+    const named = readNamed(entry, path);
+    return {
+      id: named.id,
+      name: named.name,
+      label: named.label,
+      continent: readString(named.entry, "continent", path),
+      lon: readDegrees(named.entry.lon, `${path}.lon`, -180, 180, "longitude"),
+      lat: readDegrees(named.entry.lat, `${path}.lat`, -90, 90, "latitude"),
+    };
+  });
+  uniqueIds(micros.map((micro) => micro.id), "micros");
+  for (const micro of micros) {
+    if (landIds.has(micro.id)) atlasError(`micros "${micro.id}"`, "id collides with a land country id");
+  }
+
+  const rivers = (raw.rivers as unknown[]).map((entry, index) => {
+    const path = `rivers[${index}]`;
+    const named = readNamed(entry, path);
+    if (!Array.isArray(named.entry.lines) || named.entry.lines.length === 0) atlasError(`${path}.lines`, "expected one or more lines");
+    return {
+      id: named.id,
+      name: named.name,
+      label: named.label,
+      lines: named.entry.lines.map((line, lineIndex) => readPositions(line, `${path}.lines[${lineIndex}]`, 2)),
+      anchor: readLonLat(named.entry.anchor, `${path}.anchor`),
+    };
+  });
+
+  const polygons = (key: "lakes" | "seas" | "oceans") =>
+    (raw[key] as unknown[]).map((entry, index) => {
+      const path = `${key}[${index}]`;
+      const named = readNamed(entry, path);
+      return {
+        id: named.id,
+        name: named.name,
+        label: named.label,
+        geometry: readGeometry(named.entry.geometry, `${path}.geometry`),
+        anchor: readLonLat(named.entry.anchor, `${path}.anchor`),
+      };
+    });
+
+  const ranges = (raw.ranges as unknown[]).map((entry, index) => {
+    const path = `ranges[${index}]`;
+    const named = readNamed(entry, path);
+    return {
+      id: named.id,
+      name: named.name,
+      label: named.label,
+      line: readPositions(named.entry.line, `${path}.line`, 2),
+      anchor: readLonLat(named.entry.anchor, `${path}.anchor`),
+    };
+  });
+
+  const points = (key: "peaks" | "volcanoes") =>
+    (raw[key] as unknown[]).map((entry, index) => {
+      const path = `${key}[${index}]`;
+      const named = readNamed(entry, path);
+      return {
+        id: named.id,
+        name: named.name,
+        label: named.label,
+        lon: readDegrees(named.entry.lon, `${path}.lon`, -180, 180, "longitude"),
+        lat: readDegrees(named.entry.lat, `${path}.lat`, -90, 90, "latitude"),
+        anchor: readLonLat(named.entry.anchor, `${path}.anchor`),
+      };
+    });
+
+  const lakes = polygons("lakes");
+  const seas = polygons("seas");
+  const oceans = polygons("oceans");
+  const peaks = points("peaks");
+  const volcanoes = points("volcanoes");
+  for (const key of ["rivers", "lakes", "seas", "oceans", "ranges", "peaks", "volcanoes"] as const) {
+    const list = { rivers, lakes, seas, oceans, ranges, peaks, volcanoes }[key];
+    uniqueIds(list.map((item) => item.id), key);
+  }
+
+  return { land, micros, rivers, lakes, seas, oceans, ranges, peaks, volcanoes };
+}
 
 const CONTINENT_DEFS: { id: string; name: string; anchor: LonLat }[] = [
   { id: "africa", name: "Africa", anchor: [20, 4] },
@@ -91,10 +266,6 @@ const CONTINENT_DEFS: { id: string; name: string; anchor: LonLat }[] = [
   { id: "south-america", name: "South America", anchor: [-60, -16] },
   { id: "oceania", name: "Oceania", anchor: [134, -23] },
 ];
-
-function asGeom(g: RawGeom): Geom {
-  return g as Geom;
-}
 
 function featureOf(geometry: Geom) {
   return { type: "Feature" as const, properties: {}, geometry };
@@ -128,7 +299,7 @@ function buildWorld(raw: RawAtlas): World {
     continent: c.continent,
     quiz: c.quiz,
     aliasOf: c.aliasOf ? `country:${c.aliasOf}` : null,
-    geometry: asGeom(c.geometry),
+    geometry: c.geometry,
     anchor: [0, 0],
   }));
   for (const c of countries) c.anchor = anchorOf(c.geometry, [0, 0]);
@@ -158,7 +329,7 @@ function buildWorld(raw: RawAtlas): World {
     kind: "lake",
     name: r.name,
     label: r.label,
-    geometry: asGeom(r.geometry),
+    geometry: r.geometry,
     anchor: r.anchor,
   }));
 
@@ -167,7 +338,7 @@ function buildWorld(raw: RawAtlas): World {
     kind: "sea",
     name: r.name,
     label: r.label,
-    geometry: asGeom(r.geometry),
+    geometry: r.geometry,
     anchor: r.anchor,
   }));
 
@@ -176,7 +347,7 @@ function buildWorld(raw: RawAtlas): World {
     kind: "ocean",
     name: r.name,
     label: r.label,
-    geometry: asGeom(r.geometry),
+    geometry: r.geometry,
     anchor: r.anchor,
   }));
 
@@ -229,6 +400,10 @@ function buildWorld(raw: RawAtlas): World {
     ...peaks,
     ...volcanoes,
   ];
+  uniqueIds(
+    items.map((item) => item.id),
+    "items",
+  );
 
   return { countries, micros, rivers, lakes, seas, oceans, ranges, peaks, volcanoes, continents, items };
 }
@@ -242,7 +417,7 @@ export function loadWorld(): Promise<World> {
   if (world) return Promise.resolve(world);
   if (!worldLoad) {
     worldLoad = import("@/data/atlas.json").then((mod) => {
-      world = buildWorld(mod.default as RawAtlas);
+      world = buildWorld(parseAtlas(mod.default));
       initMeshes(world);
       return world;
     });

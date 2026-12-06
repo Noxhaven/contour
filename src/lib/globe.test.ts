@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import rawJson from "@/data/atlas.json";
 import {
   clampScale,
   dragRotate,
@@ -7,6 +9,7 @@ import {
   lonLatScreen,
   makeProjection,
   onGlobe,
+  parseAtlas,
   world,
   type Item,
   type LonLat,
@@ -244,11 +247,29 @@ describe("view helpers", () => {
 });
 
 describe("atlas", () => {
-  it("has unique ids and every quiz item has a usable anchor", () => {
+  it("accepts the shipped atlas and matches the place count the README states", () => {
+    expect(() => parseAtlas(rawJson)).not.toThrow();
+    const claimed = readFileSync(new URL("../../README.md", import.meta.url), "utf8").match(/(\d+) places/);
+    expect(claimed, 'README must state the place count as "N places"').not.toBeNull();
+    expect(world.items.length).toBe(Number(claimed?.[1]));
     const ids = new Set(world.items.map((i) => i.id));
     expect(ids.size).toBe(world.items.length);
-    for (const i of world.items) {
-      expect(Number.isFinite(i.anchor[0]) && Number.isFinite(i.anchor[1])).toBe(true);
-    }
+  });
+
+  it("rejects a malformed atlas and names the rebuild", () => {
+    expect(() => parseAtlas(null)).toThrow(/atlas\.json \(root\): expected an object\. Rebuild src\/data\/atlas\.json with npm run build:atlas\./);
+    expect(() => parseAtlas({})).toThrow(/atlas\.json land: expected a non-empty array/);
+
+    const brokenGeom = structuredClone(rawJson) as { land: { geometry: unknown }[] };
+    brokenGeom.land[0].geometry = { type: "LineString", coordinates: [] };
+    expect(() => parseAtlas(brokenGeom)).toThrow(/atlas\.json land\[0\]\.geometry\.type: expected "Polygon" or "MultiPolygon"/);
+
+    const badAnchor = structuredClone(rawJson) as { peaks: { anchor: number[] }[] };
+    badAnchor.peaks[0].anchor = [999, 0];
+    expect(() => parseAtlas(badAnchor)).toThrow(/atlas\.json peaks\[0\]\.anchor\[0\]: longitude must be a finite number from -180 to 180/);
+
+    const duplicate = structuredClone(rawJson) as { rivers: { id: string }[] };
+    duplicate.rivers[1].id = duplicate.rivers[0].id;
+    expect(() => parseAtlas(duplicate)).toThrow(/atlas\.json rivers: duplicate id "/);
   });
 });
