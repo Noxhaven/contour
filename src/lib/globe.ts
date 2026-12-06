@@ -843,6 +843,19 @@ function ringsOf(geometry: Geom): LonLat[][] {
   return out;
 }
 
+/** Exterior shell of each polygon part (skip holes). */
+function outerRingsOf(geometry: Geom): LonLat[][] {
+  if (geometry.type === "Polygon") {
+    const rings = geometry.coordinates as LonLat[][];
+    return rings.length ? [rings[0]] : [];
+  }
+  const out: LonLat[][] = [];
+  for (const poly of geometry.coordinates as LonLat[][][]) {
+    if (poly[0]?.length) out.push(poly[0]);
+  }
+  return out;
+}
+
 function borderPx(eye: Eye, geometry: Geom, x: number, y: number) {
   return linePx(eye, ringsOf(geometry), x, y);
 }
@@ -921,6 +934,10 @@ function clipRingLat(ring: LonLat[], lat: number, keepNorth: boolean): LonLat[] 
   );
 }
 
+function pushExteriorRing(target: LonLat[][], ring: LonLat[]) {
+  if (ring.length >= 4) target.push(ring);
+}
+
 function appendClippedRing(meshes: Float32Array[], ring: LonLat[]) {
   if (ring.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [ring] }));
 }
@@ -930,30 +947,35 @@ export function ringsForCountryContinent(country: Country, geometry: Geom, conti
   const out: LonLat[][] = [];
   if (country.id === "country:rus") {
     const keepWest = continentName === "Europe";
-    for (const ring of ringsOf(geometry)) {
-      const clipped = clipRingLon(ring, 60, keepWest);
-      if (clipped.length >= 4) out.push(clipped);
+    for (const ring of outerRingsOf(geometry)) {
+      pushExteriorRing(out, clipRingLon(ring, 60, keepWest));
     }
     return out;
   }
 
   if (country.id === "country:tur") {
-    for (const ring of ringsOf(geometry)) {
+    for (const ring of outerRingsOf(geometry)) {
       if (continentName === "Europe") {
         let clipped = clipRing(ring, (ll) => ll[0] < 29, (a, b) => intersectLon(a, b, 29));
         clipped = clipRing(clipped, (ll) => ll[1] > 40.5, (a, b) => intersectLat(a, b, 40.5));
-        if (clipped.length >= 4) out.push(clipped);
+        pushExteriorRing(out, clipped);
         continue;
       }
-      const east = clipRingLon(ring, 29, false);
-      const south = clipRingLat(ring, 40.5, false);
-      if (east.length >= 4) out.push(east);
-      if (south.length >= 4) out.push(south);
+      pushExteriorRing(out, clipRingLon(ring, 29, false));
+      pushExteriorRing(out, clipRingLat(ring, 40.5, false));
     }
     return out;
   }
 
   return [];
+}
+
+/** True when a lon/lat lies inside any filled polygon for a continent highlight (union of parts). */
+export function continentHighlightCovers(continentName: string, ll: LonLat): boolean {
+  for (const geometry of continentHighlightGeometries(continentName)) {
+    if (geoContains(featureOf(geometry), ll)) return true;
+  }
+  return false;
 }
 
 function continentHighlightGeometries(continentName: string): Geom[] {
@@ -1402,12 +1424,17 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, projection: Geo
 
   if (item.kind === "continent") {
     const path = geoPath(projection, ctx);
+    const geoms = continentHighlightGeometries(item.name);
+    ctx.fillStyle = fill;
+    for (const geometry of geoms) {
+      ctx.beginPath();
+      path(featureOf(geometry));
+      ctx.fill();
+    }
     ctx.beginPath();
-    for (const geometry of continentHighlightGeometries(item.name)) {
+    for (const geometry of geoms) {
       path(featureOf(geometry));
     }
-    ctx.fillStyle = fill;
-    ctx.fill("evenodd");
     ctx.lineWidth = 1.6;
     ctx.strokeStyle = stroke;
     ctx.stroke();

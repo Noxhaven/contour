@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import rawJson from "@/data/atlas.json";
 import {
   clampScale,
+  continentHighlightCovers,
   continentHighlightMeshes,
   continentOf,
   countryContinentHighlightMeshes,
@@ -491,6 +492,23 @@ describe("continent highlight meshes", () => {
       }
     }
     expect(rusSamples).toBeGreaterThan(20);
+  });
+
+  it("fills Turkey on continent reveals at Ankara, Kayseri, and European Istanbul", () => {
+    const tur = world.countries.find((c) => c.id === "country:tur");
+    expect(tur).toBeTruthy();
+    const ANKARA: LonLat = [32.85, 39.93];
+    const KAYSERI: LonLat = [35.5, 38.7];
+    // Natural Earth Turkey land reaches ~28.5°E; 28.97, 41.01 is the strait, not inside the polygon.
+    const ISTANBUL_EU: LonLat = [28.5, 41.1];
+
+    expect(continentOf(tur!, ANKARA)).toBe("Asia");
+    expect(continentOf(tur!, KAYSERI)).toBe("Asia");
+    expect(continentOf(tur!, ISTANBUL_EU)).toBe("Europe");
+
+    expect(continentHighlightCovers("Asia", ANKARA)).toBe(true);
+    expect(continentHighlightCovers("Asia", KAYSERI)).toBe(true);
+    expect(continentHighlightCovers("Europe", ISTANBUL_EU)).toBe(true);
   });
 });
 
