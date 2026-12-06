@@ -7,6 +7,7 @@ import {
   hitTest,
   lerpAngle,
   loadWorld,
+  resetWorldLoad,
   lonLatScreen,
   makeProjection,
   world,
@@ -110,6 +111,8 @@ export function ContourApp() {
   const [memory, setMemory] = useState<Memory>(EMPTY);
   const [hydrated, setHydrated] = useState(false);
   const [mapReady, setMapReady] = useState(false);
+  const [mapLoadError, setMapLoadError] = useState(false);
+  const [mapLoadAttempt, setMapLoadAttempt] = useState(0);
   const [phase, setPhase] = useState<"home" | "play" | "result">("home");
   const [round, setRound] = useState<Round | null>(null);
   const [lock, setLock] = useState<Lock | null>(null);
@@ -129,17 +132,30 @@ export function ContourApp() {
 
   useEffect(() => {
     let cancelled = false;
+    setMapLoadError(false);
+    setMapReady(false);
     loadWorld()
       .then(() => {
-        if (!cancelled) setMapReady(true);
+        if (!cancelled) {
+          setMapReady(true);
+          setMapLoadError(false);
+        }
       })
       .catch(() => {
-        if (!cancelled) setMapReady(false);
+        if (!cancelled) {
+          setMapReady(false);
+          setMapLoadError(true);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [mapLoadAttempt]);
+
+  function retryMapLoad() {
+    resetWorldLoad();
+    setMapLoadAttempt((n) => n + 1);
+  }
 
   useEffect(() => {
     if (mapReady) kickRef.current();
@@ -521,9 +537,18 @@ export function ContourApp() {
 
   if (!mapReady) {
     return (
-      <main className="flex h-dvh flex-col items-center justify-center gap-2 bg-bg text-fg">
+      <main className="flex h-dvh flex-col items-center justify-center gap-3 bg-bg px-6 text-center text-fg">
         <p className="font-display text-xl">Contour</p>
-        <p className="text-sm text-muted">Loading map…</p>
+        {mapLoadError ? (
+          <>
+            <p className="max-w-sm text-sm text-bad">Could not load the map data. Check your connection and try again.</p>
+            <button type="button" onClick={retryMapLoad} className="h-11 rounded-full bg-brass px-5 text-sm font-medium text-brass-ink">
+              Retry
+            </button>
+          </>
+        ) : (
+          <p className="text-sm text-muted">Loading map…</p>
+        )}
       </main>
     );
   }

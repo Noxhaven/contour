@@ -4,6 +4,9 @@ import {
   geoOrthographic,
   type GeoProjection,
 } from "d3-geo";
+import polygonClipping from "polygon-clipping";
+
+type PcMultiPolygon = [number, number][][][];
 
 export type LonLat = [number, number];
 
@@ -412,17 +415,40 @@ export let world!: World;
 
 let worldLoad: Promise<World> | null = null;
 
+let importAtlas: () => Promise<{ default: unknown }> = () => import("@/data/atlas.json");
+
+/** @internal Override atlas import in tests. */
+export function setAtlasImporterForTests(importer: () => Promise<{ default: unknown }>) {
+  importAtlas = importer;
+}
+
 /** Load atlas data in a separate chunk; call once before using the globe. */
 export function loadWorld(): Promise<World> {
   if (world) return Promise.resolve(world);
   if (!worldLoad) {
-    worldLoad = import("@/data/atlas.json").then((mod) => {
-      world = buildWorld(parseAtlas(mod.default));
-      initMeshes(world);
-      return world;
-    });
+    worldLoad = importAtlas()
+      .then((mod) => {
+        world = buildWorld(parseAtlas(mod.default));
+        initMeshes(world);
+        return world;
+      })
+      .catch((error) => {
+        worldLoad = null;
+        throw error;
+      });
   }
   return worldLoad;
+}
+
+/** Clear a failed or partial load so {@link loadWorld} can fetch the atlas chunk again. */
+export function resetWorldLoad() {
+  worldLoad = null;
+}
+
+/** @internal Reset loaded world state in tests. */
+export function resetWorldStateForTests() {
+  worldLoad = null;
+  world = undefined as unknown as World;
 }
 
 const RAD = Math.PI / 180;
@@ -819,6 +845,7 @@ function ringsOf(geometry: Geom): LonLat[][] {
   return out;
 }
 
+/** Exterior shell of each polygon part (skip holes). */
 function borderPx(eye: Eye, geometry: Geom, x: number, y: number) {
   return linePx(eye, ringsOf(geometry), x, y);
 }
@@ -827,12 +854,225 @@ function contains(geometry: Geom, ll: LonLat) {
   return geoContains(featureOf(geometry), ll);
 }
 
-function continentOf(country: Country, ll: LonLat): string | null {
+export function continentOf(country: Country, ll: LonLat): string | null {
   if (country.continent === "Antarctica" || country.name === "Antarctica") return "Antarctica";
   if (country.continent === "Seven seas (open ocean)") return null;
   if (country.id === "country:rus") return ll[0] > 60 ? "Asia" : "Europe";
-  if (country.id === "country:tur") return ll[0] < 29 && ll[1] > 40.5 ? "Europe" : "Asia";
+  if (country.id === "country:tur") {
+    if (ll[0] >= 29) return "Asia";
+    if (ll[1] > 40.5) return "Europe";
+    if (ll[1] >= 40.0) return "Europe";
+    return "Asia";
+  }
+  if (country.id === "country:fra" && frenchGuianaContains(country.geometry, ll)) return "South America";
   return country.continent;
+}
+
+function splitCountryNeedsContinentMesh(country: Country) {
+  return country.id === "country:rus" || country.id === "country:tur" || country.id === "country:fra";
+}
+
+function appendClippedRing(meshes: Float32Array[], ring: LonLat[]) {
+  if (ring.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [ring] }));
+}
+
+/** West of the Bosphorus (29°E); matches {@link continentOf} Thrace / European Istanbul. */
+const EUROPE_TURKEY_BOX: PcMultiPolygon = [[[
+  [-180, 40],
+  [29, 40],
+  [29, 90],
+  [-180, 90],
+  [-180, 40],
+]]];
+
+const EUROPE_RUSSIA_BOX: PcMultiPolygon = [[[
+  [-180, -90],
+  [60, -90],
+  [60, 90],
+  [-180, 90],
+  [-180, -90],
+]]];
+
+const ASIA_RUSSIA_BOX: PcMultiPolygon = [[[
+  [60, -90],
+  [180, -90],
+  [180, 90],
+  [60, 90],
+  [60, -90],
+]]];
+
+function multiPolygonFromGeom(geometry: Geom): PcMultiPolygon {
+  const toRing = (ring: LonLat[]) => ring.map(([lon, lat]) => [lon, lat] as [number, number]);
+  if (geometry.type === "Polygon") {
+    return [(geometry.coordinates as LonLat[][]).map(toRing)];
+  }
+  return (geometry.coordinates as LonLat[][][]).map((poly) => poly.map(toRing));
+}
+
+/** Signed planar area; atlas exteriors are counter-clockwise (negative). */
+function planarSignedArea(ring: [number, number][]): number {
+  let area = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    area += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+  }
+  return area;
+}
+
+const MIN_HIGHLIGHT_CLIP_AREA = 1e-4;
+
+/** polygon-clipping rings use the opposite winding from GeoJSON / geoContains — match atlas. */
+function rewindPcPolygon(poly: [number, number][][]): [number, number][][] {
+  return poly.map((ring, index) => {
+    const ccw = planarSignedArea(ring) < 0;
+    const wantCcw = index === 0;
+    if (ccw === wantCcw) return ring;
+    return [...ring].reverse();
+  });
+}
+
+function isFranceGuianaPolygon(poly: [number, number][][]): boolean {
+  const ring = poly[0];
+  if (!ring?.length) return false;
+  return Math.max(...ring.map((p) => p[0])) < -30;
+}
+
+function frenchGuianaPolygons(subject: PcMultiPolygon): PcMultiPolygon {
+  return subject.filter(isFranceGuianaPolygon);
+}
+
+function franceEuropePolygons(subject: PcMultiPolygon): PcMultiPolygon {
+  return subject.filter((poly) => !isFranceGuianaPolygon(poly));
+}
+
+function frenchGuianaContains(geometry: Geom, ll: LonLat): boolean {
+  for (const geom of geomsFromPcMulti(multiPolygonFromGeom(geometry).filter(isFranceGuianaPolygon))) {
+    if (geoContains(featureOf(geom), ll)) return true;
+  }
+  return false;
+}
+
+function geomsFromPcMulti(multi: PcMultiPolygon): Geom[] {
+  const geoms: Geom[] = [];
+  for (const poly of multi) {
+    const rewound = rewindPcPolygon(poly);
+    if (!rewound[0]?.length) continue;
+    if (Math.abs(planarSignedArea(rewound[0])) < MIN_HIGHLIGHT_CLIP_AREA) continue;
+    geoms.push({
+      type: "Polygon",
+      coordinates: rewound.map((ring) => ring.map(([lon, lat]) => [lon, lat] as LonLat)) as LonLat[][],
+    });
+  }
+  return geoms;
+}
+
+/** Non-overlapping Russia / Turkey highlight parts; only for Europe and Asia reveals. */
+function splitCountryHighlightGeometries(country: Country, continentName: string): Geom[] {
+  if (!splitCountryNeedsContinentMesh(country)) return [];
+  if (country.id === "country:fra") {
+    if (continentName !== "Europe" && continentName !== "South America") return [];
+  } else if (continentName !== "Europe" && continentName !== "Asia") {
+    return [];
+  }
+
+  const subject = multiPolygonFromGeom(country.geometry);
+
+  if (country.id === "country:rus") {
+    const box = continentName === "Europe" ? EUROPE_RUSSIA_BOX : ASIA_RUSSIA_BOX;
+    return geomsFromPcMulti(polygonClipping.intersection(subject, box) as PcMultiPolygon);
+  }
+
+  if (country.id === "country:tur") {
+    if (continentName === "Europe") {
+      return geomsFromPcMulti(polygonClipping.intersection(subject, EUROPE_TURKEY_BOX) as PcMultiPolygon);
+    }
+    return geomsFromPcMulti(polygonClipping.difference(subject, EUROPE_TURKEY_BOX) as PcMultiPolygon);
+  }
+
+  if (country.id === "country:fra") {
+    if (continentName === "South America") {
+      return geomsFromPcMulti(frenchGuianaPolygons(subject));
+    }
+    if (continentName === "Europe") {
+      return geomsFromPcMulti(franceEuropePolygons(subject));
+    }
+    return [];
+  }
+
+  return [];
+}
+
+/** Closed exterior rings for one split country's share of a continent highlight. */
+export function ringsForCountryContinent(country: Country, geometry: Geom, continentName: string): LonLat[][] {
+  void geometry;
+  const rings: LonLat[][] = [];
+  for (const geom of splitCountryHighlightGeometries(country, continentName)) {
+    const shell = (geom.coordinates as LonLat[][])[0];
+    if (shell?.length) rings.push(shell);
+  }
+  return rings;
+}
+
+/** Continent scoring for a land point (split rules for Russia / Turkey). */
+export function continentAtPoint(ll: LonLat): string | null {
+  const country = countryContaining(ll);
+  if (!country) return null;
+  return continentOf(country, ll);
+}
+
+/** True when a lon/lat lies inside any filled polygon for a continent highlight (union of parts). */
+export function continentHighlightCovers(continentName: string, ll: LonLat): boolean {
+  return continentHighlightCoverCount(continentName, ll) > 0;
+}
+
+/** How many highlight polygons cover a point (must stay ≤ 1). */
+export function continentHighlightCoverCount(continentName: string, ll: LonLat): number {
+  let count = 0;
+  for (const geometry of continentHighlightGeometries(continentName)) {
+    if (geoContains(featureOf(geometry), ll)) count++;
+  }
+  return count;
+}
+
+function continentHighlightGeometries(continentName: string): Geom[] {
+  const geoms: Geom[] = [];
+  for (const c of world.countries) {
+    if (c.aliasOf) continue;
+    if (splitCountryNeedsContinentMesh(c)) {
+      geoms.push(...splitCountryHighlightGeometries(c, continentName));
+      continue;
+    }
+    if (continentOf(c, c.anchor) === continentName) geoms.push(c.geometry);
+  }
+  return geoms;
+}
+
+function packGeomForContinent(country: Country, geometry: Geom, continentName: string): Float32Array[] {
+  const meshes: Float32Array[] = [];
+  for (const ring of ringsForCountryContinent(country, geometry, continentName)) {
+    appendClippedRing(meshes, ring);
+  }
+  return meshes;
+}
+
+/** Land meshes for one split country (Russia / Turkey) on a continent highlight. */
+export function countryContinentHighlightMeshes(countryId: string, continentName: string): Float32Array[] {
+  const country = world.countries.find((c) => c.id === countryId);
+  if (!country || !splitCountryNeedsContinentMesh(country)) return [];
+  return packGeomForContinent(country, country.geometry, continentName);
+}
+
+/** Land meshes drawn when a continent is highlighted (splits Russia and Turkey like tap scoring). */
+export function continentHighlightMeshes(continentName: string): Float32Array[] {
+  const meshes: Float32Array[] = [];
+  for (const c of world.countries) {
+    if (c.aliasOf) continue;
+    if (splitCountryNeedsContinentMesh(c)) {
+      meshes.push(...packGeomForContinent(c, c.geometry, continentName));
+      continue;
+    }
+    if (continentOf(c, c.anchor) === continentName) meshes.push(...(countryMesh.get(c.id) ?? []));
+  }
+  return meshes;
 }
 
 function continentItem(name: string | null) {
@@ -1236,11 +1476,7 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: Ge
   const stroke = "#8fd7b0";
 
   if (item.kind === "continent") {
-    const meshes: Float32Array[] = [];
-    for (const c of world.countries) {
-      if (c.aliasOf) continue;
-      if (continentOf(c, c.anchor) === item.name) meshes.push(...(countryMesh.get(c.id) ?? []));
-    }
+    const meshes = continentHighlightMeshes(item.name);
     fillGeomFast(ctx, meshes, eye, fill);
     strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
     return;
