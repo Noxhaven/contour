@@ -1,0 +1,1056 @@
+import {
+  geoContains,
+  geoDistance,
+  geoOrthographic,
+  type GeoProjection,
+} from "d3-geo";
+import rawJson from "@/data/atlas.json";
+
+export type LonLat = [number, number];
+
+export type Kind =
+  | "continent"
+  | "ocean"
+  | "sea"
+  | "country"
+  | "river"
+  | "lake"
+  | "range"
+  | "peak"
+  | "volcano";
+
+export type Item = {
+  id: string;
+  kind: Kind;
+  name: string;
+  label: string;
+  anchor: LonLat;
+};
+
+type Geom = { type: "Polygon" | "MultiPolygon"; coordinates: number[][][] | number[][][][] };
+
+type Country = Item & {
+  kind: "country";
+  continent: string;
+  quiz: boolean;
+  aliasOf: string | null;
+  geometry: Geom;
+};
+
+type Micro = Item & { kind: "country"; continent: string; lon: number; lat: number };
+
+type River = Item & { kind: "river"; lines: LonLat[][] };
+type Range = Item & { kind: "range"; line: LonLat[] };
+type Lake = Item & { kind: "lake"; geometry: Geom };
+type Sea = Item & { kind: "sea"; geometry: Geom };
+type Ocean = Item & { kind: "ocean"; geometry: Geom };
+type Peak = Item & { kind: "peak"; lon: number; lat: number };
+type Volcano = Item & { kind: "volcano"; lon: number; lat: number };
+
+export type World = {
+  countries: Country[];
+  micros: Micro[];
+  rivers: River[];
+  lakes: Lake[];
+  seas: Sea[];
+  oceans: Ocean[];
+  ranges: Range[];
+  peaks: Peak[];
+  volcanoes: Volcano[];
+  continents: Item[];
+  items: Item[];
+};
+
+type RawGeom = { type: string; coordinates: Geom["coordinates"] };
+
+type RawAtlas = {
+  land: {
+    id: string;
+    name: string;
+    label: string;
+    continent: string;
+    quiz: boolean;
+    aliasOf: string | null;
+    geometry: RawGeom;
+  }[];
+  micros: { id: string; name: string; label: string; continent: string; lon: number; lat: number }[];
+  rivers: { id: string; name: string; label: string; lines: LonLat[][]; anchor: LonLat }[];
+  lakes: { id: string; name: string; label: string; geometry: RawGeom; anchor: LonLat }[];
+  seas: { id: string; name: string; label: string; geometry: RawGeom; anchor: LonLat }[];
+  oceans: { id: string; name: string; label: string; geometry: RawGeom; anchor: LonLat }[];
+  ranges: { id: string; name: string; label: string; line: LonLat[]; anchor: LonLat }[];
+  peaks: { id: string; name: string; label: string; lon: number; lat: number; anchor: LonLat }[];
+  volcanoes: { id: string; name: string; label: string; lon: number; lat: number; anchor: LonLat }[];
+};
+
+const CONTINENT_DEFS: { id: string; name: string; anchor: LonLat }[] = [
+  { id: "africa", name: "Africa", anchor: [20, 4] },
+  { id: "antarctica", name: "Antarctica", anchor: [0, -78] },
+  { id: "asia", name: "Asia", anchor: [88, 42] },
+  { id: "europe", name: "Europe", anchor: [14, 50] },
+  { id: "north-america", name: "North America", anchor: [-100, 46] },
+  { id: "south-america", name: "South America", anchor: [-60, -16] },
+  { id: "oceania", name: "Oceania", anchor: [134, -23] },
+];
+
+function asGeom(g: RawGeom): Geom {
+  return g as Geom;
+}
+
+function featureOf(geometry: Geom) {
+  return { type: "Feature" as const, properties: {}, geometry };
+}
+
+function anchorOf(geometry: Geom, fallback: LonLat): LonLat {
+  const ring = ringsOf(geometry)[0];
+  if (!ring?.length) return fallback;
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  for (const [lon, lat] of ring) {
+    const λ = (lon * Math.PI) / 180;
+    const φ = (lat * Math.PI) / 180;
+    const c = Math.cos(φ);
+    x += c * Math.cos(λ);
+    y += c * Math.sin(λ);
+    z += Math.sin(φ);
+  }
+  const h = Math.hypot(x, y, z);
+  if (h < 1e-6) return fallback;
+  return [Math.round((Math.atan2(y, x) * 180) / Math.PI * 10) / 10, Math.round((Math.asin(z / h) * 180) / Math.PI * 10) / 10];
+}
+
+function buildWorld(raw: RawAtlas): World {
+  const countries: Country[] = raw.land.map((c) => ({
+    id: `country:${c.id}`,
+    kind: "country",
+    name: c.name,
+    label: c.label,
+    continent: c.continent,
+    quiz: c.quiz,
+    aliasOf: c.aliasOf ? `country:${c.aliasOf}` : null,
+    geometry: asGeom(c.geometry),
+    anchor: [0, 0],
+  }));
+  for (const c of countries) c.anchor = anchorOf(c.geometry, [0, 0]);
+
+  const micros: Micro[] = raw.micros.map((m) => ({
+    id: `country:${m.id}`,
+    kind: "country",
+    name: m.name,
+    label: m.label,
+    continent: m.continent,
+    lon: m.lon,
+    lat: m.lat,
+    anchor: [m.lon, m.lat],
+  }));
+
+  const rivers: River[] = raw.rivers.map((r) => ({
+    id: `river:${r.id}`,
+    kind: "river",
+    name: r.name,
+    label: r.label,
+    lines: r.lines,
+    anchor: r.anchor,
+  }));
+
+  const lakes: Lake[] = raw.lakes.map((r) => ({
+    id: `lake:${r.id}`,
+    kind: "lake",
+    name: r.name,
+    label: r.label,
+    geometry: asGeom(r.geometry),
+    anchor: r.anchor,
+  }));
+
+  const seas: Sea[] = raw.seas.map((r) => ({
+    id: `sea:${r.id}`,
+    kind: "sea",
+    name: r.name,
+    label: r.label,
+    geometry: asGeom(r.geometry),
+    anchor: r.anchor,
+  }));
+
+  const oceans: Ocean[] = raw.oceans.map((r) => ({
+    id: `ocean:${r.id}`,
+    kind: "ocean",
+    name: r.name,
+    label: r.label,
+    geometry: asGeom(r.geometry),
+    anchor: r.anchor,
+  }));
+
+  const ranges: Range[] = raw.ranges.map((r) => ({
+    id: `range:${r.id}`,
+    kind: "range",
+    name: r.name,
+    label: r.label,
+    line: r.line,
+    anchor: r.anchor,
+  }));
+
+  const peaks: Peak[] = raw.peaks.map((r) => ({
+    id: `peak:${r.id}`,
+    kind: "peak",
+    name: r.name,
+    label: r.label,
+    lon: r.lon,
+    lat: r.lat,
+    anchor: r.anchor,
+  }));
+
+  const volcanoes: Volcano[] = raw.volcanoes.map((r) => ({
+    id: `volcano:${r.id}`,
+    kind: "volcano",
+    name: r.name,
+    label: r.label,
+    lon: r.lon,
+    lat: r.lat,
+    anchor: r.anchor,
+  }));
+
+  const continents: Item[] = CONTINENT_DEFS.map((c) => ({
+    id: `continent:${c.id}`,
+    kind: "continent",
+    name: c.name,
+    label: c.name,
+    anchor: c.anchor,
+  }));
+
+  const items: Item[] = [
+    ...continents,
+    ...oceans,
+    ...seas,
+    ...countries.filter((c) => c.quiz),
+    ...micros,
+    ...rivers,
+    ...lakes,
+    ...ranges,
+    ...peaks,
+    ...volcanoes,
+  ];
+
+  return { countries, micros, rivers, lakes, seas, oceans, ranges, peaks, volcanoes, continents, items };
+}
+
+export const world: World = buildWorld(rawJson as RawAtlas);
+
+const RAD = Math.PI / 180;
+
+function densify(line: LonLat[]): LonLat[] {
+  if (line.length < 2) return line;
+  const out: LonLat[] = [];
+  for (let i = 0; i < line.length - 1; i++) {
+    const a = line[i];
+    const b = line[i + 1];
+    out.push(a);
+    let dlon = b[0] - a[0];
+    if (dlon > 180) dlon -= 360;
+    else if (dlon < -180) dlon += 360;
+    const dist = Math.hypot(dlon, b[1] - a[1]);
+    if (dist > 6 && dist < 36) {
+      const n = Math.ceil(dist / 6);
+      for (let k = 1; k < n; k++) {
+        const t = k / n;
+        out.push([a[0] + dlon * t, a[1] + (b[1] - a[1]) * t]);
+      }
+    }
+  }
+  out.push(line[line.length - 1]);
+  return out;
+}
+
+function packLine(line: LonLat[]): Float32Array {
+  const pts = densify(line);
+  const a = new Float32Array(pts.length * 3);
+  for (let i = 0; i < pts.length; i++) {
+    const λ = pts[i][0] * RAD;
+    const φ = pts[i][1] * RAD;
+    const c = Math.cos(φ);
+    a[i * 3] = c * Math.cos(λ);
+    a[i * 3 + 1] = c * Math.sin(λ);
+    a[i * 3 + 2] = Math.sin(φ);
+  }
+  return a;
+}
+
+function packGeom(geometry: Geom): Float32Array[] {
+  return ringsOf(geometry)
+    .filter((ring) => ring.length > 2)
+    .map((ring) => {
+      const closed =
+        ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? ring : [...ring, ring[0]];
+      return packLine(closed);
+    });
+}
+
+const countryMesh = new Map<string, Float32Array[]>();
+const lakeMesh = new Map<string, Float32Array[]>();
+const seaMesh = new Map<string, Float32Array[]>();
+const oceanMesh = new Map<string, Float32Array[]>();
+const riverMesh = new Map<string, Float32Array[]>();
+const rangeMesh = new Map<string, Float32Array[]>();
+const allLand: Float32Array[] = [];
+const allLakes: Float32Array[] = [];
+const allRivers: Float32Array[] = [];
+const allSeas: Float32Array[] = [];
+const gratLines: Float32Array[] = [];
+
+for (const c of world.countries) {
+  const mesh = packGeom(c.geometry);
+  countryMesh.set(c.id, mesh);
+  allLand.push(...mesh);
+}
+for (const lake of world.lakes) {
+  const mesh = packGeom(lake.geometry);
+  lakeMesh.set(lake.id, mesh);
+  allLakes.push(...mesh);
+}
+for (const sea of world.seas) {
+  const mesh = packGeom(sea.geometry);
+  seaMesh.set(sea.id, mesh);
+  allSeas.push(...mesh);
+}
+for (const ocean of world.oceans) oceanMesh.set(ocean.id, packGeom(ocean.geometry));
+for (const river of world.rivers) {
+  const mesh = river.lines.filter((line) => line.length > 1).map(packLine);
+  riverMesh.set(river.id, mesh);
+  allRivers.push(...mesh);
+}
+for (const range of world.ranges) rangeMesh.set(range.id, [packLine(range.line)]);
+for (let lat = -80; lat <= 80; lat += 20) {
+  const line: LonLat[] = [];
+  for (let lon = -180; lon <= 180; lon += 3) line.push([lon, lat]);
+  gratLines.push(packLine(line));
+}
+for (let lon = -180; lon < 180; lon += 20) {
+  const line: LonLat[] = [];
+  for (let lat = -80; lat <= 80; lat += 3) line.push([lon, lat]);
+  gratLines.push(packLine(line));
+}
+
+type Eye = { cl: number; sl: number; cp: number; sp: number; cx: number; cy: number; scale: number };
+
+function eyeOf(width: number, height: number, projection: GeoProjection): Eye {
+  const [rotLon, rotLat] = projection.rotate();
+  const lon0 = -rotLon * RAD;
+  const lat0 = -rotLat * RAD;
+  return {
+    cl: Math.cos(lon0),
+    sl: Math.sin(lon0),
+    cp: Math.cos(lat0),
+    sp: Math.sin(lat0),
+    cx: width / 2,
+    cy: height / 2,
+    scale: projection.scale(),
+  };
+}
+
+function limbArc(ctx: CanvasRenderingContext2D, eye: Eye, a0: number, a1: number) {
+  let delta = a1 - a0;
+  if (delta > Math.PI) delta -= Math.PI * 2;
+  else if (delta < -Math.PI) delta += Math.PI * 2;
+  ctx.arc(eye.cx, eye.cy, eye.scale, a0, a0 + delta, delta < 0);
+}
+
+function fillMeshes(ctx: CanvasRenderingContext2D, meshes: Float32Array[], eye: Eye) {
+  const { cl, sl, cp, sp, cx, cy, scale } = eye;
+  ctx.beginPath();
+  for (const mesh of meshes) {
+    const n = mesh.length / 3;
+    if (n < 2) continue;
+    let have = false;
+    let pVis = false;
+    let px = 0;
+    let py = 0;
+    let pz = 0;
+    let psx = 0;
+    let psy = 0;
+    let exitAng: number | null = null;
+    let openAng: number | null = null;
+    for (let i = 0; i < n; i++) {
+      const xg = mesh[i * 3];
+      const yg = mesh[i * 3 + 1];
+      const zg = mesh[i * 3 + 2];
+      const east = yg * cl - xg * sl;
+      const mid = xg * cl + yg * sl;
+      const yv = cp * zg - sp * mid;
+      const zv = sp * zg + cp * mid;
+      const vis = zv >= -0.0008;
+      const sx = cx + scale * east;
+      const sy = cy - scale * yv;
+      if (!have) {
+        have = true;
+        pVis = vis;
+        px = east;
+        py = yv;
+        pz = zv;
+        psx = sx;
+        psy = sy;
+        continue;
+      }
+      const dot = px * east + py * yv + pz * zv;
+      if (dot < 0.2) {
+        if (exitAng != null && openAng != null) limbArc(ctx, eye, exitAng, openAng);
+        exitAng = null;
+        openAng = null;
+        pVis = vis;
+        px = east;
+        py = yv;
+        pz = zv;
+        psx = sx;
+        psy = sy;
+        continue;
+      }
+      if (pVis && vis) {
+        if (openAng == null && exitAng == null) {
+          ctx.moveTo(psx, psy);
+          openAng = NaN;
+        }
+        ctx.lineTo(sx, sy);
+      } else if (pVis !== vis) {
+        const t = pz / (pz - zv);
+        let ix = px + t * (east - px);
+        let iy = py + t * (yv - py);
+        const len = Math.hypot(ix, iy) || 1;
+        ix /= len;
+        iy /= len;
+        const hx = cx + scale * ix;
+        const hy = cy - scale * iy;
+        const ang = Math.atan2(hy - cy, hx - cx);
+        if (pVis) {
+          if (openAng == null) ctx.moveTo(psx, psy);
+          ctx.lineTo(hx, hy);
+          exitAng = ang;
+          if (openAng == null) openAng = NaN;
+        } else if (exitAng != null) {
+          limbArc(ctx, eye, exitAng, ang);
+          ctx.lineTo(sx, sy);
+          exitAng = null;
+        } else {
+          ctx.moveTo(hx, hy);
+          ctx.lineTo(sx, sy);
+          openAng = ang;
+        }
+      }
+      pVis = vis;
+      px = east;
+      py = yv;
+      pz = zv;
+      psx = sx;
+      psy = sy;
+    }
+    if (exitAng != null && openAng != null && !Number.isNaN(openAng)) limbArc(ctx, eye, exitAng, openAng);
+  }
+}
+
+function strokeMeshes(ctx: CanvasRenderingContext2D, meshes: Float32Array[], eye: Eye) {
+  const { cl, sl, cp, sp, cx, cy, scale } = eye;
+  ctx.beginPath();
+  for (const mesh of meshes) {
+    const n = mesh.length / 3;
+    let have = false;
+    let pVis = false;
+    let px = 0;
+    let py = 0;
+    let pz = 0;
+    let psx = 0;
+    let psy = 0;
+    for (let i = 0; i < n; i++) {
+      const xg = mesh[i * 3];
+      const yg = mesh[i * 3 + 1];
+      const zg = mesh[i * 3 + 2];
+      const east = yg * cl - xg * sl;
+      const mid = xg * cl + yg * sl;
+      const yv = cp * zg - sp * mid;
+      const zv = sp * zg + cp * mid;
+      const vis = zv >= -0.0008;
+      if (!have) {
+        have = true;
+        pVis = vis;
+        px = east;
+        py = yv;
+        pz = zv;
+        psx = cx + scale * east;
+        psy = cy - scale * yv;
+        continue;
+      }
+      const sx = cx + scale * east;
+      const sy = cy - scale * yv;
+      const dot = px * east + py * yv + pz * zv;
+      if (pVis && vis && dot >= 0.2) {
+        ctx.moveTo(psx, psy);
+        ctx.lineTo(sx, sy);
+      }
+      pVis = vis;
+      px = east;
+      py = yv;
+      pz = zv;
+      psx = sx;
+      psy = sy;
+    }
+  }
+}
+
+export type View = { rotate: [number, number]; scale: number; base: number };
+
+export function makeProjection(width: number, height: number, view: View): GeoProjection {
+  return geoOrthographic()
+    .translate([width / 2, height / 2])
+    .scale(view.scale)
+    .rotate([view.rotate[0], view.rotate[1]])
+    .clipAngle(90)
+    .precision(0.5);
+}
+
+export function clampScale(scale: number, base: number) {
+  return Math.max(base * 0.9, Math.min(base * 8, scale));
+}
+
+export function dragRotate(rotate: [number, number], dx: number, dy: number, scale: number): [number, number] {
+  const k = 180 / (Math.PI * Math.max(scale, 1));
+  const lat = Math.max(-82, Math.min(82, rotate[1] - dy * k));
+  return [rotate[0] + dx * k, lat];
+}
+
+export function lerpAngle(a: number, b: number, t: number) {
+  const d = ((((b - a) % 360) + 540) % 360) - 180;
+  return a + d * t;
+}
+
+export type Scene = {
+  focus: Kind | "home";
+  highlight: Item | null;
+  mark: { ll: LonLat; ok: boolean } | null;
+};
+
+
+const INK = "#3a3126";
+const LAND = "#e4d3b4";
+const OCEAN = "#1a4a56";
+const RIVER = "#215f78";
+const LAKE = "#1d5870";
+const SEA = "#d7b56a";
+const GOOD = "#1f8a55";
+const BAD = "#c44b3c";
+
+function kmPerPx(scale: number) {
+  return 40075 / (2 * Math.PI * Math.max(scale, 1));
+}
+
+function segDistPx(px: number, py: number, ax: number, ay: number, bx: number, by: number) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 === 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function pointPx(projection: GeoProjection, lon: number, lat: number, x: number, y: number) {
+  const p = projection([lon, lat]);
+  if (!p) return Infinity;
+  return Math.hypot(x - p[0], y - p[1]);
+}
+
+function linePx(projection: GeoProjection, lines: LonLat[][], x: number, y: number) {
+  let min = Infinity;
+  for (const line of lines) {
+    let prev: [number, number] | null = null;
+    for (const [lon, lat] of line) {
+      const p = projection([lon, lat]);
+      if (!p) {
+        prev = null;
+        continue;
+      }
+      if (prev) min = Math.min(min, segDistPx(x, y, prev[0], prev[1], p[0], p[1]));
+      min = Math.min(min, Math.hypot(x - p[0], y - p[1]));
+      prev = [p[0], p[1]];
+    }
+  }
+  return min;
+}
+
+function ringsOf(geometry: Geom): LonLat[][] {
+  if (geometry.type === "Polygon") return geometry.coordinates as LonLat[][];
+  const out: LonLat[][] = [];
+  for (const poly of geometry.coordinates as LonLat[][][]) out.push(...poly);
+  return out;
+}
+
+function borderPx(projection: GeoProjection, geometry: Geom, x: number, y: number) {
+  return linePx(projection, ringsOf(geometry), x, y);
+}
+
+function contains(geometry: Geom, ll: LonLat) {
+  return geoContains(featureOf(geometry), ll);
+}
+
+function continentOf(country: Country, ll: LonLat): string | null {
+  if (country.continent === "Antarctica" || country.name === "Antarctica") return "Antarctica";
+  if (country.continent === "Seven seas (open ocean)") return null;
+  if (country.id === "country:rus") return ll[0] > 60 ? "Asia" : "Europe";
+  if (country.id === "country:tur") return ll[0] < 29 && ll[1] > 40.5 ? "Europe" : "Asia";
+  return country.continent;
+}
+
+function continentItem(name: string | null) {
+  if (!name) return null;
+  return world.continents.find((c) => c.name === name) ?? null;
+}
+
+function countryContaining(ll: LonLat): Country | null {
+  for (const c of world.countries) {
+    if (c.aliasOf && contains(c.geometry, ll)) {
+      return world.countries.find((x) => x.id === c.aliasOf) ?? c;
+    }
+  }
+  for (const c of world.countries) {
+    if (c.aliasOf) continue;
+    if (contains(c.geometry, ll)) return c;
+  }
+  return null;
+}
+
+export type Hit =
+  | { status: "off" }
+  | { status: "ambiguous" }
+  | { status: "correct" }
+  | { status: "wrong"; picked: Item | null };
+
+/** True when (x, y) lands on the globe's disc. d3's invert clamps outside points to the limb. */
+export function onGlobe(projection: GeoProjection, x: number, y: number) {
+  const [tx, ty] = projection.translate();
+  return Math.hypot(x - tx, y - ty) <= projection.scale();
+}
+
+export function hitTest(item: Item, projection: GeoProjection, x: number, y: number): Hit {
+  if (!onGlobe(projection, x, y)) return { status: "off" };
+  const ll = projection.invert([x, y]);
+  if (!ll || !Number.isFinite(ll[0]) || !Number.isFinite(ll[1])) return { status: "off" };
+  const here: LonLat = [ll[0], ll[1]];
+  const scale = projection.scale();
+
+  if (item.kind === "country") return judge(item, identifyCountry(projection, here, x, y, item));
+  if (item.kind === "continent") return judge(item, identifyContinent(projection, here, x, y));
+  if (item.kind === "lake") return judge(item, identifyPoly(world.lakes, projection, here, x, y));
+  if (item.kind === "sea") return judge(item, identifyPoly(world.seas, projection, here, x, y));
+  if (item.kind === "ocean") return identifyOcean(item, projection, here, x, y);
+  if (item.kind === "river") return judge(item, identifyLines(world.rivers, (r) => r.lines, projection, x, y, scale, 220));
+  if (item.kind === "range") return judge(item, identifyLines(world.ranges, (r) => [r.line], projection, x, y, scale, 180));
+  if (item.kind === "peak") return judge(item, identifyPoints(world.peaks, projection, here, x, y, scale, 150));
+  return judge(item, identifyPoints(world.volcanoes, projection, here, x, y, scale, 150));
+}
+
+function judge(target: Item, found: { status: "ambiguous" } | { status: "none" } | { status: "item"; item: Item }): Hit {
+  if (found.status === "ambiguous") return { status: "ambiguous" };
+  if (found.status === "none") return { status: "wrong", picked: null };
+  if (found.item.id === target.id) return { status: "correct" };
+  return { status: "wrong", picked: found.item };
+}
+
+const MICRO_INLAND_KM = 12;
+
+function identifyCountry(
+  projection: GeoProjection,
+  ll: LonLat,
+  x: number,
+  y: number,
+  target?: Item,
+): { status: "ambiguous" } | { status: "none" } | { status: "item"; item: Item } {
+  const scale = projection.scale();
+  const targetMicro = target ? world.micros.some((m) => m.id === target.id) : false;
+  const inside = countryContaining(ll);
+  // A tap inside a real country polygon only counts as a microstate when it lands almost on it
+  // (a tap in Nice is France, not Monaco). Over open water the wider cap still helps small islands.
+  const capKm = targetMicro ? 90 : inside ? MICRO_INLAND_KM : 36;
+  let nearest: Micro | null = null;
+  let nearestKm = Infinity;
+  let nearestPx = Infinity;
+  for (const m of world.micros) {
+    const dKm = geoDistance(ll, [m.lon, m.lat]) * 6371;
+    const dPx = pointPx(projection, m.lon, m.lat, x, y);
+    if (dKm < nearestKm) {
+      nearest = m;
+      nearestKm = dKm;
+      nearestPx = dPx;
+    }
+  }
+  if (nearest && nearestKm <= capKm && nearestPx < 40) return { status: "item", item: nearest };
+  if (
+    targetMicro &&
+    nearest &&
+    nearest.id === target?.id &&
+    nearestPx < 18 &&
+    nearestKm > capKm &&
+    nearestKm < capKm + kmPerPx(scale) * 22
+  ) {
+    return { status: "ambiguous" };
+  }
+
+  if (inside && inside.quiz) return { status: "item", item: inside };
+  if (inside && !inside.quiz && inside.name !== "Antarctica") return { status: "item", item: inside };
+
+  let best: Country | null = null;
+  let bestPx = 15;
+  let second = Infinity;
+  for (const c of world.countries) {
+    if (!c.quiz || c.aliasOf) continue;
+    const d = borderPx(projection, c.geometry, x, y);
+    if (d < bestPx) {
+      second = bestPx;
+      bestPx = d;
+      best = c;
+    } else if (d < second) second = d;
+  }
+  if (best && second - bestPx < 4 && second < 15) return { status: "ambiguous" };
+  if (best) return { status: "item", item: best };
+  if (inside?.name === "Antarctica") return { status: "item", item: inside };
+  return { status: "none" };
+}
+
+function identifyContinent(
+  projection: GeoProjection,
+  ll: LonLat,
+  x: number,
+  y: number,
+): { status: "ambiguous" } | { status: "none" } | { status: "item"; item: Item } {
+  const country = identifyCountry(projection, ll, x, y);
+  if (country.status !== "item") return country.status === "ambiguous" ? country : { status: "none" };
+  const found = country.item;
+  if (found.kind !== "country") return { status: "none" };
+  const micro = world.micros.find((m) => m.id === found.id);
+  if (micro) return { status: "item", item: continentItem(micro.continent) ?? found };
+  const poly = world.countries.find((c) => c.id === found.id);
+  if (!poly) return { status: "none" };
+  const name = continentOf(poly, ll);
+  const item = continentItem(name);
+  return item ? { status: "item", item } : { status: "none" };
+}
+
+function identifyPoly<T extends Item & { geometry: Geom }>(
+  list: T[],
+  projection: GeoProjection,
+  ll: LonLat,
+  x: number,
+  y: number,
+): { status: "ambiguous" } | { status: "none" } | { status: "item"; item: Item } {
+  for (const item of list) {
+    if (contains(item.geometry, ll)) return { status: "item", item };
+  }
+  let best: T | null = null;
+  let bestPx = 14;
+  let second = Infinity;
+  for (const item of list) {
+    const d = borderPx(projection, item.geometry, x, y);
+    if (d < bestPx) {
+      second = bestPx;
+      bestPx = d;
+      best = item;
+    } else if (d < second) second = d;
+  }
+  if (best && second < 14 && second - bestPx < 4) return { status: "ambiguous" };
+  return best ? { status: "item", item: best } : { status: "none" };
+}
+
+function identifyOcean(target: Item, projection: GeoProjection, ll: LonLat, x: number, y: number): Hit {
+  const sea = identifyPoly(world.seas, projection, ll, x, y);
+  if (sea.status === "item") return { status: "wrong", picked: sea.item };
+  if (sea.status === "ambiguous") return { status: "ambiguous" };
+  if (countryContaining(ll)) return { status: "wrong", picked: null };
+  const ocean = identifyPoly(world.oceans, projection, ll, x, y);
+  if (ocean.status === "ambiguous") return { status: "ambiguous" };
+  if (ocean.status === "none") return { status: "wrong", picked: null };
+  if (ocean.item.id === target.id) return { status: "correct" };
+  return { status: "wrong", picked: ocean.item };
+}
+
+function identifyLines<T extends Item>(
+  list: T[],
+  lines: (item: T) => LonLat[][],
+  projection: GeoProjection,
+  x: number,
+  y: number,
+  scale: number,
+  capKm: number,
+): { status: "ambiguous" } | { status: "none" } | { status: "item"; item: Item } {
+  const scored = list
+    .map((item) => {
+      const dPx = linePx(projection, lines(item), x, y);
+      return { item, dPx, dKm: dPx * kmPerPx(scale) };
+    })
+    .filter((s) => s.dPx < 22)
+    .sort((a, b) => a.dPx - b.dPx);
+  if (!scored.length) return { status: "none" };
+  const [first, second] = scored;
+  if (first.dKm > capKm) return { status: "ambiguous" };
+  if (second && second.dPx < 18 && second.dKm < capKm && second.dPx < first.dPx * 1.45) {
+    return { status: "ambiguous" };
+  }
+  return { status: "item", item: first.item };
+}
+
+function identifyPoints<T extends Item & { lon: number; lat: number }>(
+  list: T[],
+  projection: GeoProjection,
+  ll: LonLat,
+  x: number,
+  y: number,
+  scale: number,
+  capKm: number,
+): { status: "ambiguous" } | { status: "none" } | { status: "item"; item: Item } {
+  const scored = list
+    .map((item) => ({
+      item,
+      dPx: pointPx(projection, item.lon, item.lat, x, y),
+      dKm: geoDistance(ll, [item.lon, item.lat]) * 6371,
+    }))
+    .sort((a, b) => a.dKm - b.dKm);
+  const nearest = scored[0];
+  if (!nearest) return { status: "none" };
+  const second = scored[1];
+  if (nearest.dKm <= capKm && nearest.dPx < 32) {
+    if (second && second.dKm <= capKm * 1.15 && second.dKm < nearest.dKm * 1.55 && second.dPx < 32) {
+      return { status: "ambiguous" };
+    }
+    return { status: "item", item: nearest.item };
+  }
+  if (nearest.dPx < 20 && nearest.dKm < capKm + kmPerPx(scale) * 20) return { status: "ambiguous" };
+  return { status: "none" };
+}
+
+export type Mark = { ll: LonLat; ok: boolean };
+
+function strokeGeomFast(ctx: CanvasRenderingContext2D, meshes: Float32Array[], eye: Eye, width: number, color: string) {
+  ctx.lineWidth = width;
+  ctx.strokeStyle = color;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  strokeMeshes(ctx, meshes, eye);
+  ctx.stroke();
+}
+
+function fillGeomFast(ctx: CanvasRenderingContext2D, meshes: Float32Array[], eye: Eye, color: string) {
+  fillMeshes(ctx, meshes, eye);
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+function drawPeak(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, heavy: boolean) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - 8);
+  ctx.lineTo(x - 6.5, y + 5);
+  ctx.lineTo(x + 6.5, y + 5);
+  ctx.closePath();
+  ctx.lineWidth = heavy ? 2 : 1.25;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+}
+
+function drawVolcano(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, heavy: boolean) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - 7);
+  ctx.lineTo(x - 6.5, y + 5);
+  ctx.lineTo(x + 6.5, y + 5);
+  ctx.closePath();
+  ctx.lineWidth = heavy ? 2 : 1.25;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x - 1, y - 7);
+  ctx.quadraticCurveTo(x + 3, y - 12, x + 1, y - 14);
+  ctx.stroke();
+}
+
+export function drawScene(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  projection: GeoProjection,
+  scene: Scene,
+) {
+  const eye = eyeOf(width, height, projection);
+  const cx = eye.cx;
+  const cy = eye.cy;
+  const r = eye.scale;
+  const focus = scene.focus;
+
+  ctx.clearRect(0, 0, width, height);
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = OCEAN;
+  ctx.fill();
+
+  ctx.lineWidth = 0.6;
+  ctx.strokeStyle = "rgba(244, 239, 228, 0.14)";
+  strokeMeshes(ctx, gratLines, eye);
+  ctx.stroke();
+
+  fillGeomFast(ctx, allLand, eye, LAND);
+
+  const lakesOn = focus === "lake" || focus === "home" || focus === "river" || focus === "country";
+  if (lakesOn) fillGeomFast(ctx, allLakes, eye, LAKE);
+
+  ctx.lineWidth = focus === "country" ? 1.05 : 0.65;
+  ctx.strokeStyle = focus === "continent" ? "rgba(58, 49, 38, 0.28)" : "rgba(58, 49, 38, 0.72)";
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  strokeMeshes(ctx, allLand, eye);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(244, 239, 228, 0.38)";
+  ctx.stroke();
+
+  const riverStrong = focus === "river";
+  if (riverStrong || focus === "home" || focus === "country" || focus === "lake") {
+    ctx.lineWidth = riverStrong ? 1.7 : 0.8;
+    ctx.strokeStyle = riverStrong ? RIVER : "rgba(33, 95, 120, 0.55)";
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    strokeMeshes(ctx, allRivers, eye);
+    ctx.stroke();
+  }
+
+  if (focus === "sea" || focus === "ocean") {
+    ctx.lineWidth = focus === "sea" ? 1.35 : 0.7;
+    ctx.strokeStyle = focus === "sea" ? SEA : "rgba(215, 181, 106, 0.45)";
+    ctx.lineJoin = "round";
+    strokeMeshes(ctx, allSeas, eye);
+    ctx.stroke();
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.clip();
+  const shade = ctx.createRadialGradient(cx - r * 0.36, cy - r * 0.4, r * 0.12, cx, cy, r);
+  shade.addColorStop(0, "rgba(255, 252, 245, 0.2)");
+  shade.addColorStop(0.48, "rgba(255, 252, 245, 0)");
+  shade.addColorStop(1, "rgba(4, 16, 18, 0.55)");
+  ctx.fillStyle = shade;
+  ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  ctx.restore();
+
+  if (focus === "range" || focus === "peak") {
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = INK;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    const lines: Float32Array[] = [];
+    for (const range of world.ranges) lines.push(...(rangeMesh.get(range.id) ?? []));
+    strokeMeshes(ctx, lines, eye);
+    ctx.stroke();
+    for (const peak of world.peaks) {
+      const p = projection([peak.lon, peak.lat]);
+      if (p) drawPeak(ctx, p[0], p[1], INK, false);
+    }
+  }
+
+  if (focus === "volcano") {
+    for (const v of world.volcanoes) {
+      const p = projection([v.lon, v.lat]);
+      if (p) drawVolcano(ctx, p[0], p[1], "#8d3d32", false);
+    }
+  }
+
+  if (focus === "country") {
+    for (const m of world.micros) {
+      const p = projection([m.lon, m.lat]);
+      if (!p) continue;
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = INK;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = LAND;
+      ctx.stroke();
+    }
+  }
+
+  if (scene.highlight) paintHighlight(ctx, eye, projection, scene.highlight);
+
+  if (scene.mark) {
+    const p = projection(scene.mark.ll);
+    if (p) {
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], 6.5, 0, Math.PI * 2);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = scene.mark.ok ? GOOD : BAD;
+      ctx.stroke();
+    }
+  }
+}
+
+function meshesFor(map: Map<string, Float32Array[]>, id: string) {
+  return map.get(id) ?? [];
+}
+
+function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, projection: GeoProjection, item: Item) {
+  const fill = "rgba(31, 138, 85, 0.38)";
+  const stroke = "#8fd7b0";
+
+  if (item.kind === "continent") {
+    const meshes: Float32Array[] = [];
+    for (const c of world.countries) {
+      if (c.aliasOf) continue;
+      if (continentOf(c, c.anchor) === item.name) meshes.push(...(countryMesh.get(c.id) ?? []));
+    }
+    fillGeomFast(ctx, meshes, eye, fill);
+    strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
+    return;
+  }
+
+  if (item.kind === "country") {
+    const micro = world.micros.find((m) => m.id === item.id);
+    if (micro) {
+      const p = projection([micro.lon, micro.lat]);
+      if (!p) return;
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], 8, 0, Math.PI * 2);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      return;
+    }
+    const meshes: Float32Array[] = [];
+    for (const c of world.countries) {
+      if (c.id === item.id || c.aliasOf === item.id) meshes.push(...(countryMesh.get(c.id) ?? []));
+    }
+    fillGeomFast(ctx, meshes, eye, fill);
+    strokeGeomFast(ctx, meshes, eye, 2, stroke);
+    return;
+  }
+
+  if (item.kind === "lake" || item.kind === "sea" || item.kind === "ocean") {
+    const map = item.kind === "lake" ? lakeMesh : item.kind === "sea" ? seaMesh : oceanMesh;
+    const meshes = meshesFor(map, item.id);
+    if (!meshes.length) return;
+    if (item.kind !== "ocean") fillGeomFast(ctx, meshes, eye, fill);
+    strokeGeomFast(ctx, meshes, eye, item.kind === "ocean" ? 2.4 : 2, stroke);
+    return;
+  }
+
+  if (item.kind === "river" || item.kind === "range") {
+    const meshes = item.kind === "river" ? meshesFor(riverMesh, item.id) : meshesFor(rangeMesh, item.id);
+    strokeGeomFast(ctx, meshes, eye, 3, stroke);
+    return;
+  }
+
+  const point =
+    item.kind === "peak"
+      ? world.peaks.find((p) => p.id === item.id)
+      : world.volcanoes.find((p) => p.id === item.id);
+  if (!point) return;
+  const p = projection([point.lon, point.lat]);
+  if (!p) return;
+  ctx.beginPath();
+  ctx.arc(p[0], p[1], 11, 0, Math.PI * 2);
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+}
