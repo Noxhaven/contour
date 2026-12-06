@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import rawJson from "@/data/atlas.json";
 import {
   clampScale,
+  continentAtPoint,
+  continentHighlightCoverCount,
   continentHighlightCovers,
   continentHighlightMeshes,
   continentOf,
@@ -509,6 +511,41 @@ describe("continent highlight meshes", () => {
     expect(continentHighlightCovers("Asia", ANKARA)).toBe(true);
     expect(continentHighlightCovers("Asia", KAYSERI)).toBe(true);
     expect(continentHighlightCovers("Europe", ISTANBUL_EU)).toBe(true);
+  });
+
+  it("highlights each sample point on exactly one continent reveal with no stacked Turkey fills", () => {
+    const CONTINENTS = world.continents.map((c) => c.name);
+    const samples: { ll: LonLat; continent: string }[] = [
+      { ll: [32.85, 39.93], continent: "Asia" },
+      { ll: [35.5, 38.7], continent: "Asia" },
+      { ll: [28.5, 41.1], continent: "Europe" },
+      { ll: [37.62, 55.75], continent: "Europe" },
+      { ll: [131.89, 43.12], continent: "Asia" },
+      { ll: [36.82, -1.29], continent: "Africa" },
+      { ll: [-87.63, 41.88], continent: "North America" },
+    ];
+
+    for (const { ll, continent } of samples) {
+      expect(continentAtPoint(ll)).toBe(continent);
+      for (const name of CONTINENTS) {
+        expect(continentHighlightCovers(name, ll), `point ${ll.join(",")} continent ${continent} vs highlight ${name}`).toBe(
+          name === continent,
+        );
+      }
+      expect(continentHighlightCoverCount(continent, ll)).toBe(1);
+    }
+
+    let anatoliaSamples = 0;
+    for (let lon = 27; lon <= 44; lon += 0.75) {
+      for (let lat = 36; lat <= 42.2; lat += 0.4) {
+        const ll: LonLat = [lon, lat];
+        if (continentAtPoint(ll) !== "Asia") continue;
+        anatoliaSamples++;
+        expect(continentHighlightCoverCount("Asia", ll)).toBe(1);
+        expect(continentHighlightCovers("Africa", ll)).toBe(false);
+      }
+    }
+    expect(anatoliaSamples).toBeGreaterThan(25);
   });
 });
 
