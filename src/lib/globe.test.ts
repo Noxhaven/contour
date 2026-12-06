@@ -170,6 +170,20 @@ describe("hitTest: taps in the void around the globe", () => {
   });
 });
 
+describe("dragRotate (play-mode globe turn)", () => {
+  it("changes on-screen position of a volcano anchor like pointer drag", () => {
+    const base = BASE;
+    const view = { rotate: [-115, -8] as [number, number], scale: base, base };
+    const agung: LonLat = [115.508, -8.343];
+    const before = lonLatScreen(makeProjection(W, H, view), agung[0], agung[1]);
+    view.rotate = dragRotate(view.rotate, 48, 28, view.scale);
+    const after = lonLatScreen(makeProjection(W, H, view), agung[0], agung[1]);
+    expect(before).not.toBeNull();
+    expect(after).not.toBeNull();
+    expect(Math.hypot(before![0] - after![0], before![1] - after![1])).toBeGreaterThan(8);
+  });
+});
+
 describe("lonLatScreen overlays track rotation", () => {
   const FUJI: LonLat = [138.727, 35.361];
   const MALTA: LonLat = [14.3754, 35.9375];

@@ -104,6 +104,7 @@ export function ContourApp() {
   const flight = useRef<{ from: [number, number]; to: [number, number]; start: number } | null>(null);
   const dirty = useRef(true);
   const kickRef = useRef<() => void>(() => {});
+  const loopRunning = useRef(false);
 
   const [memory, setMemory] = useState<Memory>(EMPTY);
   const [hydrated, setHydrated] = useState(false);
@@ -196,19 +197,17 @@ export function ContourApp() {
   paintRef.current = paint;
 
   useEffect(() => {
+    if (!mapReady) return;
     const wrap = wrapRef.current;
     if (!wrap) return;
     const observer = new ResizeObserver(() => kickRef.current());
     observer.observe(wrap);
     kickRef.current();
     return () => observer.disconnect();
-  }, []);
+  }, [mapReady]);
 
   useEffect(() => {
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    spinning.current = phase === "home" && !reduced;
     let frame = 0;
-    let running = false;
     let last = performance.now();
     const loop = (now: number) => {
       const dt = Math.min(32, now - last);
@@ -230,20 +229,26 @@ export function ContourApp() {
         dirty.current = false;
       }
       if (spinning.current || flight.current || dirty.current) frame = requestAnimationFrame(loop);
-      else running = false;
+      else loopRunning.current = false;
     };
     kickRef.current = () => {
       dirty.current = true;
-      if (running) return;
-      running = true;
+      if (loopRunning.current) return;
+      loopRunning.current = true;
       last = performance.now();
       frame = requestAnimationFrame(loop);
     };
     kickRef.current();
     return () => {
-      running = false;
+      loopRunning.current = false;
       cancelAnimationFrame(frame);
     };
+  }, []);
+
+  useEffect(() => {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    spinning.current = phase === "home" && !reduced;
+    kickRef.current();
   }, [phase]);
 
   const current = round?.items[round.index] ?? null;
@@ -350,6 +355,7 @@ export function ContourApp() {
   }
 
   useEffect(() => {
+    if (!mapReady) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const pointers = new Map<number, { x: number; y: number }>();
@@ -393,12 +399,18 @@ export function ContourApp() {
           spinning.current = false;
           flight.current = null;
           viewRef.current.rotate = dragRotate(viewRef.current.rotate, dx, dy, viewRef.current.scale);
+          dirty.current = true;
+          paintRef.current();
+          dirty.current = false;
           kickRef.current();
         }
       } else if (pointers.size >= 2) {
         const [a, b] = [...pointers.values()];
         const dist = Math.hypot(a.x - b.x, a.y - b.y);
         viewRef.current.scale = clampScale(scale0 * (dist / pinch0), viewRef.current.base);
+        dirty.current = true;
+        paintRef.current();
+        dirty.current = false;
         kickRef.current();
       }
     };
@@ -435,7 +447,7 @@ export function ContourApp() {
       canvas.removeEventListener("pointercancel", up);
       canvas.removeEventListener("wheel", wheel);
     };
-  }, []);
+  }, [mapReady]);
 
   const answerRef = useRef(answer);
   answerRef.current = answer;
