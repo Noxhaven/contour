@@ -453,12 +453,26 @@ export function resetWorldStateForTests() {
 
 const RAD = Math.PI / 180;
 
+/** Natural Earth dateline cuts toward the south pole (Antarctica); not ordinary coasts at ±180°. */
+function isAntimeridianCutEdge(a: LonLat, b: LonLat): boolean {
+  const aCut = Math.abs(Math.abs(a[0]) - 180) < 0.02;
+  const bCut = Math.abs(Math.abs(b[0]) - 180) < 0.02;
+  if (!aCut || !bCut) return false;
+  if (a[0] * b[0] < 0) return false;
+  return Math.min(a[1], b[1]) < -80;
+}
+
 function densify(line: LonLat[]): LonLat[] {
   if (line.length < 2) return line;
   const out: LonLat[] = [];
   for (let i = 0; i < line.length - 1; i++) {
     const a = line[i];
     const b = line[i + 1];
+    if (isAntimeridianCutEdge(a, b)) {
+      out.push(a);
+      out.push([Number.NaN, Number.NaN]);
+      continue;
+    }
     out.push(a);
     let dlon = b[0] - a[0];
     if (dlon > 180) dlon -= 360;
@@ -480,8 +494,16 @@ function packLine(line: LonLat[]): Float32Array {
   const pts = densify(line);
   const a = new Float32Array(pts.length * 3);
   for (let i = 0; i < pts.length; i++) {
-    const λ = pts[i][0] * RAD;
-    const φ = pts[i][1] * RAD;
+    const lon = pts[i][0];
+    const lat = pts[i][1];
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) {
+      a[i * 3] = Number.NaN;
+      a[i * 3 + 1] = Number.NaN;
+      a[i * 3 + 2] = Number.NaN;
+      continue;
+    }
+    const λ = lon * RAD;
+    const φ = lat * RAD;
     const c = Math.cos(φ);
     a[i * 3] = c * Math.cos(λ);
     a[i * 3 + 1] = c * Math.sin(λ);
@@ -501,6 +523,7 @@ function packGeom(geometry: Geom): Float32Array[] {
 }
 
 const countryMesh = new Map<string, Float32Array[]>();
+const continentDrawMesh = new Map<string, Float32Array[]>();
 const lakeMesh = new Map<string, Float32Array[]>();
 const seaMesh = new Map<string, Float32Array[]>();
 const oceanMesh = new Map<string, Float32Array[]>();
@@ -512,8 +535,33 @@ const allRivers: Float32Array[] = [];
 const allSeas: Float32Array[] = [];
 const gratLines: Float32Array[] = [];
 
+function unionContinentDrawGeometries(continentName: string): Geom[] {
+  let acc: PcMultiPolygon | null = null;
+  for (const geom of continentHighlightGeometries(continentName)) {
+    const part = multiPolygonFromGeom(geom);
+    acc = acc ? (polygonClipping.union(acc, part) as PcMultiPolygon) : part;
+  }
+  if (!acc) return [];
+  return geomsFromPcMulti(acc);
+}
+
+function rebuildContinentDrawMeshes(w: World) {
+  continentDrawMesh.clear();
+  for (const c of w.continents) {
+    const meshes: Float32Array[] = [];
+    for (const geom of unionContinentDrawGeometries(c.name)) meshes.push(...packGeom(geom));
+    continentDrawMesh.set(c.name, meshes);
+  }
+}
+
+/** Unioned land meshes for continent reveals (no internal country borders). */
+export function continentDrawMeshes(continentName: string): Float32Array[] {
+  return continentDrawMesh.get(continentName) ?? [];
+}
+
 function initMeshes(w: World) {
   countryMesh.clear();
+  continentDrawMesh.clear();
   lakeMesh.clear();
   seaMesh.clear();
   oceanMesh.clear();
@@ -557,6 +605,17 @@ function initMeshes(w: World) {
     for (let lat = -80; lat <= 80; lat += 3) line.push([lon, lat]);
     gratLines.push(packLine(line));
   }
+  rebuildContinentDrawMeshes(w);
+}
+
+/** Globe view after a quiz answer animates to an item anchor (matches contour-app). */
+export function revealProjection(width: number, height: number, anchor: LonLat): GeoProjection {
+  const base = Math.min(width, height) * 0.46;
+  return makeProjection(width, height, {
+    rotate: [-anchor[0], Math.max(-82, Math.min(82, -anchor[1]))],
+    scale: base,
+    base,
+  });
 }
 
 type Eye = { cl: number; sl: number; cp: number; sp: number; cx: number; cy: number; scale: number };
@@ -639,6 +698,13 @@ function fillMeshes(ctx: CanvasRenderingContext2D, meshes: Float32Array[], eye: 
       const xg = mesh[i * 3];
       const yg = mesh[i * 3 + 1];
       const zg = mesh[i * 3 + 2];
+      if (!Number.isFinite(xg)) {
+        if (exitAng != null && openAng != null && !Number.isNaN(openAng)) limbArc(ctx, eye, exitAng, openAng);
+        exitAng = null;
+        openAng = null;
+        have = false;
+        continue;
+      }
       const east = yg * cl - xg * sl;
       const mid = xg * cl + yg * sl;
       const yv = cp * zg - sp * mid;
@@ -727,6 +793,10 @@ function strokeMeshes(ctx: CanvasRenderingContext2D, meshes: Float32Array[], eye
       const xg = mesh[i * 3];
       const yg = mesh[i * 3 + 1];
       const zg = mesh[i * 3 + 2];
+      if (!Number.isFinite(xg)) {
+        have = false;
+        continue;
+      }
       const east = yg * cl - xg * sl;
       const mid = xg * cl + yg * sl;
       const yv = cp * zg - sp * mid;
@@ -1476,7 +1546,7 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: Ge
   const stroke = "#8fd7b0";
 
   if (item.kind === "continent") {
-    const meshes = continentHighlightMeshes(item.name);
+    const meshes = continentDrawMeshes(item.name);
     fillGeomFast(ctx, meshes, eye, fill);
     strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
     return;
