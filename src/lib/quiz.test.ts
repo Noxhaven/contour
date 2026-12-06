@@ -1,0 +1,173 @@
+import { describe, expect, it } from "vitest";
+import { world, type Item } from "@/lib/globe";
+import {
+  EMPTY,
+  accuracy,
+  makeItems,
+  parseMemory,
+  poolFor,
+  recordAnswer,
+  recordReveal,
+  recordRoundDone,
+  resultLine,
+  weightOf,
+  weightedSample,
+  type Memory,
+} from "@/lib/quiz";
+
+const mk = (id: string, kind: Item["kind"] = "country"): Item => ({ id, kind, name: id, label: id, anchor: [0, 0] });
+const A = mk("a");
+const B = mk("b");
+
+/** Deterministic random numbers that cycle through a list. */
+const seq = (...values: number[]) => {
+  let i = 0;
+  return () => values[i++ % values.length];
+};
+
+describe("recordAnswer", () => {
+  it("a right answer adds a correct, extends the streak and the best streak", () => {
+    const m1 = recordAnswer(EMPTY, A, true);
+    const m2 = recordAnswer(m1, B, true);
+    expect(m2.byId.a).toEqual({ c: 1, w: 0 });
+    expect(m2.streak).toBe(2);
+    expect(m2.bestStreak).toBe(2);
+  });
+
+  it("a wrong answer adds a miss, resets the streak and keeps the best streak", () => {
+    const m = recordAnswer(recordAnswer(recordAnswer(EMPTY, A, true), A, true), A, false);
+    expect(m.byId.a).toEqual({ c: 2, w: 1 });
+    expect(m.streak).toBe(0);
+    expect(m.bestStreak).toBe(2);
+  });
+
+  it("does not change the memory it was given", () => {
+    const before = JSON.stringify(EMPTY);
+    recordAnswer(EMPTY, A, true);
+    expect(JSON.stringify(EMPTY)).toBe(before);
+  });
+});
+
+describe("recordReveal", () => {
+  it("Don't know counts as a miss and breaks the streak", () => {
+    const m = recordReveal(recordAnswer(EMPTY, A, true), A);
+    expect(m.byId.a).toEqual({ c: 1, w: 1 });
+    expect(m.streak).toBe(0);
+    expect(m.bestStreak).toBe(1);
+  });
+});
+
+describe("recordRoundDone", () => {
+  it("counts finished rounds", () => {
+    expect(recordRoundDone(recordRoundDone(EMPTY)).rounds).toBe(2);
+  });
+});
+
+describe("accuracy", () => {
+  it("is null when nothing was answered", () => {
+    expect(accuracy(EMPTY, [A, B])).toBeNull();
+  });
+
+  it("is correct / (correct + wrong) over the chosen items only", () => {
+    let m: Memory = EMPTY;
+    m = recordAnswer(m, A, true);
+    m = recordAnswer(m, A, true);
+    m = recordAnswer(m, A, false);
+    m = recordAnswer(m, B, false);
+    expect(accuracy(m, [A])).toBe(67);
+    expect(accuracy(m, [A, B])).toBe(50);
+    expect(accuracy(m, [mk("never-seen")])).toBeNull();
+  });
+});
+
+describe("resultLine", () => {
+  it("is clean on a perfect round", () => expect(resultLine(10, 10)).toBe("Clean round."));
+  it("is solid from 70% up", () => {
+    expect(resultLine(7, 10)).toMatch(/^Solid/);
+    expect(resultLine(9, 10)).toMatch(/^Solid/);
+  });
+  it("prompts a review below 70%", () => {
+    expect(resultLine(6, 10)).toMatch(/^Tap a miss/);
+    expect(resultLine(0, 10)).toMatch(/^Tap a miss/);
+  });
+  it("rounds the 70% line up for short rounds", () => {
+    expect(resultLine(7, 10)).toMatch(/^Solid/);
+    expect(resultLine(3, 4)).toMatch(/^Solid/);
+    expect(resultLine(2, 4)).toMatch(/^Tap a miss/);
+  });
+});
+
+describe("parseMemory", () => {
+  it("returns an empty memory for missing, broken or wrong-shaped data", () => {
+    expect(parseMemory(null)).toBe(EMPTY);
+    expect(parseMemory("{not json")).toBe(EMPTY);
+    expect(parseMemory("42")).toBe(EMPTY);
+    expect(parseMemory("{}")).toBe(EMPTY);
+  });
+
+  it("round-trips a saved memory and fills missing counters with 0", () => {
+    const saved = recordAnswer(EMPTY, A, true);
+    expect(parseMemory(JSON.stringify(saved))).toEqual(saved);
+    expect(parseMemory('{"byId":{"a":{"c":1,"w":0}}}')).toEqual({ byId: { a: { c: 1, w: 0 } }, bestStreak: 0, streak: 0, rounds: 0 });
+  });
+});
+
+describe("weightedSample", () => {
+  it("weights unseen items 1.7 and adds 2 per miss", () => {
+    expect(weightOf(EMPTY, A)).toBe(1.7);
+    const m = recordAnswer(recordAnswer(EMPTY, A, false), A, false);
+    expect(weightOf(m, A)).toBe(5);
+    expect(weightOf(recordAnswer(EMPTY, A, true), A)).toBe(1);
+  });
+
+  it("returns unique items, never more than asked or available", () => {
+    const pool = ["a", "b", "c", "d"].map((id) => mk(id));
+    const out = weightedSample(pool, EMPTY, 3, seq(0.1, 0.9, 0.5));
+    expect(new Set(out.map((i) => i.id)).size).toBe(3);
+    expect(weightedSample(pool, EMPTY, 10).length).toBe(4);
+    expect(weightedSample([], EMPTY, 3)).toEqual([]);
+  });
+
+  it("favours items you keep missing", () => {
+    const pool = [A, B];
+    let m: Memory = EMPTY;
+    for (let i = 0; i < 6; i++) m = recordAnswer(m, B, false);
+    for (let i = 0; i < 6; i++) m = recordAnswer(m, A, true);
+    // weights: A = 1, B = 13. A roll of 0.2 of the total (14) lands in B.
+    expect(weightedSample(pool, m, 1, () => 0.2)[0].id).toBe("b");
+    // A roll at the very start lands in A.
+    expect(weightedSample(pool, m, 1, () => 0.01)[0].id).toBe("a");
+  });
+});
+
+describe("makeItems", () => {
+  it("builds a 10-question round for a normal category with no repeats", () => {
+    const items = makeItems("countries", EMPTY);
+    expect(items).toHaveLength(10);
+    expect(items.every((i) => i.kind === "country")).toBe(true);
+    expect(new Set(items.map((i) => i.id)).size).toBe(10);
+  });
+
+  it("mountains mix ranges and peaks only", () => {
+    const pool = poolFor("mountains");
+    expect(pool.length).toBeGreaterThan(0);
+    expect(pool.every((i) => i.kind === "range" || i.kind === "peak")).toBe(true);
+  });
+
+  it("oceans round is capped at the 5 oceans that exist", () => {
+    expect(makeItems("oceans", EMPTY)).toHaveLength(5);
+  });
+
+  it("mixed rounds cover ten kinds in a fixed order with no repeats", () => {
+    const items = makeItems("mixed", EMPTY);
+    expect(items.map((i) => i.kind)).toEqual(["country", "river", "sea", "volcano", "lake", "peak", "ocean", "range", "continent", "country"]);
+    expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
+  });
+
+  it("every category has something to ask", () => {
+    for (const cat of ["mixed", "continents", "oceans", "seas", "countries", "rivers", "lakes", "mountains", "volcanoes"] as const) {
+      expect(makeItems(cat, EMPTY).length).toBeGreaterThan(0);
+    }
+    expect(world.items.length).toBeGreaterThan(300);
+  });
+});
