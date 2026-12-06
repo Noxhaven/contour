@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PICKER_QUESTION_OPTIONS, type QuestionsChoice } from "@/lib/quiz";
 
+const WINDOW_HEIGHT = 120;
 const ROW = 40;
-const WHEEL_STEP_PX = 40;
+const WHEEL_THRESHOLD = 48;
 
 function labelFor(choice: QuestionsChoice) {
   return choice === "all" ? "All" : String(choice);
@@ -17,6 +18,23 @@ function indexOfChoice(choice: QuestionsChoice) {
   return i >= 0 ? i : PICKER_QUESTION_OPTIONS.indexOf(10);
 }
 
+/** translateY so option `index` sits in the vertical centre of the window. */
+function offsetForIndex(index: number) {
+  return (WINDOW_HEIGHT - ROW) / 2 - index * ROW;
+}
+
+function indexFromOffset(px: number) {
+  const raw = (WINDOW_HEIGHT / 2 - ROW / 2 - px) / ROW;
+  return Math.min(PICKER_QUESTION_OPTIONS.length - 1, Math.max(0, Math.round(raw)));
+}
+
+function wheelDeltaPx(event: WheelEvent) {
+  let dy = event.deltaY;
+  if (event.deltaMode === 1) dy *= ROW;
+  else if (event.deltaMode === 2) dy *= WINDOW_HEIGHT;
+  return dy;
+}
+
 type Props = {
   value: QuestionsChoice;
   onChange: (value: QuestionsChoice) => void;
@@ -25,33 +43,55 @@ type Props = {
 
 export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Props) {
   const index = indexOfChoice(value);
-  const [offset, setOffset] = useState(-index * ROW);
+  const [offset, setOffset] = useState(() => offsetForIndex(index));
+  const [dragging, setDragging] = useState(false);
   const offsetRef = useRef(offset);
-  const drag = useRef<{ y: number; off: number } | null>(null);
-  offsetRef.current = offset;
+  const drag = useRef<{ y: number; off: number; moved: boolean; tapChoice?: QuestionsChoice } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const valueRef = useRef(value);
   const onChangeRef = useRef(onChange);
+  const onEngageRef = useRef(onEngageChange);
   const wheelAcc = useRef(0);
   valueRef.current = value;
   onChangeRef.current = onChange;
+  onEngageRef.current = onEngageChange;
+  offsetRef.current = offset;
 
   useEffect(() => {
-    setOffset(-indexOfChoice(value) * ROW);
+    const next = offsetForIndex(indexOfChoice(value));
+    offsetRef.current = next;
+    setOffset(next);
   }, [value]);
 
-  const selectChoice = useCallback((choice: QuestionsChoice) => {
-    const i = indexOfChoice(choice);
-    setOffset(-i * ROW);
+  const selectIndex = useCallback((i: number) => {
+    const clamped = Math.min(PICKER_QUESTION_OPTIONS.length - 1, Math.max(0, i));
+    const next = offsetForIndex(clamped);
+    offsetRef.current = next;
+    setOffset(next);
     wheelAcc.current = 0;
-    if (choice !== valueRef.current) onChangeRef.current(choice);
+    const choice = PICKER_QUESTION_OPTIONS[clamped];
+    if (choice !== undefined && choice !== valueRef.current) onChangeRef.current(choice);
   }, []);
 
-  const stepBy = useCallback((delta: number) => {
-    const i = indexOfChoice(valueRef.current);
-    const next = PICKER_QUESTION_OPTIONS[Math.min(PICKER_QUESTION_OPTIONS.length - 1, Math.max(0, i + delta))];
-    if (next !== undefined) selectChoice(next);
-  }, [selectChoice]);
+  const selectChoice = useCallback(
+    (choice: QuestionsChoice) => {
+      selectIndex(indexOfChoice(choice));
+    },
+    [selectIndex],
+  );
+
+  const stepBy = useCallback(
+    (delta: number) => {
+      selectIndex(indexOfChoice(valueRef.current) + delta);
+    },
+    [selectIndex],
+  );
+
+  const flushWheelStep = useCallback(() => {
+    if (Math.abs(wheelAcc.current) < WHEEL_THRESHOLD) return;
+    stepBy(wheelAcc.current > 0 ? 1 : -1);
+    wheelAcc.current = 0;
+  }, [stepBy]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -59,22 +99,13 @@ export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Prop
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      let dy = event.deltaY;
-      if (event.deltaMode === 1) dy *= 16;
-      else if (event.deltaMode === 2) dy *= 120;
-      wheelAcc.current += dy;
-      while (wheelAcc.current >= WHEEL_STEP_PX) {
-        wheelAcc.current -= WHEEL_STEP_PX;
-        stepBy(1);
-      }
-      while (wheelAcc.current <= -WHEEL_STEP_PX) {
-        wheelAcc.current += WHEEL_STEP_PX;
-        stepBy(-1);
-      }
+      onEngageRef.current?.(true);
+      wheelAcc.current += wheelDeltaPx(event);
+      flushWheelStep();
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [stepBy]);
+  }, [flushWheelStep]);
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     event.stopPropagation();
@@ -87,37 +118,42 @@ export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Prop
     }
   };
 
-  const onPointerDown = (event: React.PointerEvent) => {
+  const beginPointer = (event: React.PointerEvent, tapChoice?: QuestionsChoice) => {
     if (event.button !== 0) return;
-    if ((event.target as HTMLElement).closest("[data-picker-option]")) return;
     event.stopPropagation();
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    drag.current = { y: event.clientY, off: offset };
+    listRef.current?.setPointerCapture(event.pointerId);
+    drag.current = { y: event.clientY, off: offsetRef.current, moved: !tapChoice, tapChoice };
+    setDragging(true);
     onEngageChange?.(true);
+  };
+
+  const onPointerDown = (event: React.PointerEvent) => {
+    if ((event.target as HTMLElement).closest("[data-picker-option]")) return;
+    beginPointer(event);
   };
 
   const onPointerMove = (event: React.PointerEvent) => {
     if (!drag.current) return;
     event.stopPropagation();
     const dy = event.clientY - drag.current.y;
-    const min = -(PICKER_QUESTION_OPTIONS.length - 1) * ROW;
-    const next = Math.min(0, Math.max(min, drag.current.off + dy));
+    if (!drag.current.moved && Math.abs(dy) > 6) drag.current.moved = true;
+    if (!drag.current.moved) return;
+    const min = offsetForIndex(PICKER_QUESTION_OPTIONS.length - 1);
+    const max = offsetForIndex(0);
+    const shifted = dy >= 0 ? drag.current.off + dy : drag.current.off - dy;
+    const next = Math.min(max, Math.max(min, shifted));
     offsetRef.current = next;
     setOffset(next);
   };
 
-  const snapOffset = (px: number) => {
-    const raw = Math.round(-px / ROW);
-    const i = Math.min(Math.max(0, raw), PICKER_QUESTION_OPTIONS.length - 1);
-    const choice = PICKER_QUESTION_OPTIONS[i];
-    if (choice !== undefined) selectChoice(choice);
-  };
-
-  const onPointerUp = (event: React.PointerEvent) => {
+  const endPointer = (event: React.PointerEvent) => {
     if (!drag.current) return;
     event.stopPropagation();
+    const { tapChoice, moved } = drag.current;
     drag.current = null;
-    snapOffset(offsetRef.current);
+    setDragging(false);
+    if (tapChoice && !moved) selectChoice(tapChoice);
+    else selectIndex(indexFromOffset(offsetRef.current));
     onEngageChange?.(false);
   };
 
@@ -140,8 +176,8 @@ export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Prop
         onKeyDown={onKeyDown}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
+        onPointerUp={endPointer}
+        onPointerCancel={endPointer}
         onPointerEnter={() => onEngageChange?.(true)}
         onPointerLeave={() => {
           if (!drag.current) onEngageChange?.(false);
@@ -150,18 +186,17 @@ export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Prop
         onBlur={() => onEngageChange?.(false)}
       >
         <div
+          data-testid="picker-band"
           className="pointer-events-none absolute inset-x-0 top-1/2 z-10 h-10 -translate-y-1/2 rounded-lg border border-brass/40 bg-brass/10"
           aria-hidden="true"
         />
         <div
-          className="motion-fade flex flex-col items-center transition-transform duration-150 ease-out will-change-transform"
-          style={{ transform: `translateY(calc(50% - ${ROW / 2}px + ${offset}px))` }}
+          className={`flex flex-col items-center will-change-transform ${dragging ? "" : "motion-fade transition-transform duration-150 ease-out"}`}
+          style={{ transform: `translateY(${offset}px)` }}
         >
-          {PICKER_QUESTION_OPTIONS.map((opt) => {
-            const i = indexOfChoice(opt);
-            const dist = Math.abs(i - index);
+          {PICKER_QUESTION_OPTIONS.map((opt, optIndex) => {
+            const dist = Math.abs(optIndex - index);
             const opacity = dist === 0 ? 1 : dist === 1 ? 0.45 : 0.2;
-            const scale = dist === 0 ? 1 : 0.92;
             return (
               <button
                 key={optionKey(opt)}
@@ -171,10 +206,11 @@ export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Prop
                 role="option"
                 aria-selected={opt === value}
                 className="flex h-10 w-full shrink-0 items-center justify-center font-display text-lg text-fg"
-                style={{ opacity, transform: `scale(${scale})` }}
-                onPointerDown={(event) => event.stopPropagation()}
+                style={{ opacity }}
+                onPointerDown={(event) => beginPointer(event, opt)}
                 onClick={(event) => {
                   event.stopPropagation();
+                  if (drag.current?.moved) return;
                   selectChoice(opt);
                 }}
               >

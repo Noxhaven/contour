@@ -125,6 +125,18 @@ export function ContourApp() {
   const [review, setReview] = useState<Item | null>(null);
   const [questionsPerQuiz, setQuestionsPerQuiz] = useState<QuestionsChoice>(10);
   const [pickerEngaged, setPickerEngaged] = useState(false);
+  const pickerEngagedRef = useRef(false);
+
+  const setPickerEngagedSync = useCallback(
+    (engaged: boolean) => {
+      pickerEngagedRef.current = engaged;
+      setPickerEngaged(engaged);
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      spinning.current = phase === "home" && !reduced && !engaged;
+      kickRef.current();
+    },
+    [phase],
+  );
   const [prefsHydrated, setPrefsHydrated] = useState(false);
 
   useEffect(() => {
@@ -260,7 +272,7 @@ export function ContourApp() {
         viewRef.current.rotate = [lerpAngle(fly.from[0], fly.to[0], e), fly.from[1] + (fly.to[1] - fly.from[1]) * e];
         if (t >= 1) flight.current = null;
         moved = true;
-      } else if (spinning.current) {
+      } else if (spinning.current && !pickerEngagedRef.current) {
         viewRef.current.rotate = [viewRef.current.rotate[0] + dt * 0.014, viewRef.current.rotate[1]];
         moved = true;
       }
@@ -287,6 +299,7 @@ export function ContourApp() {
 
   useEffect(() => {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    pickerEngagedRef.current = pickerEngaged;
     spinning.current = phase === "home" && !reduced && !pickerEngaged;
     kickRef.current();
   }, [phase, pickerEngaged]);
@@ -475,6 +488,8 @@ export function ContourApp() {
 
     const wheel = (event: WheelEvent) => {
       event.preventDefault();
+      event.stopPropagation();
+      canvas.dataset.globeWheel = String((Number(canvas.dataset.globeWheel) || 0) + 1);
       const factor = event.deltaY < 0 ? 1.09 : 0.92;
       viewRef.current.scale = clampScale(viewRef.current.scale * factor, viewRef.current.base);
       kickRef.current();
@@ -642,13 +657,21 @@ export function ContourApp() {
           </button>
         </div>
       </div>
-      <footer className="safe-b max-h-[42%] overflow-y-auto px-4">
+      <footer
+        className="safe-b max-h-[42%] overflow-y-auto px-4"
+        onPointerEnter={() => {
+          if (phase === "home") setPickerEngagedSync(true);
+        }}
+        onPointerLeave={() => {
+          if (phase === "home") setPickerEngagedSync(false);
+        }}
+      >
         {phase === "home" && (
           <div className="flex flex-col gap-3">
             <QuestionsPerQuizPicker
               value={questionsPerQuiz}
               onChange={setQuestionsPerQuiz}
-              onEngageChange={setPickerEngaged}
+              onEngageChange={setPickerEngagedSync}
             />
             <button
               type="button"
