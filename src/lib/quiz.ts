@@ -54,15 +54,20 @@ export function poolFor(cat: CatId, items: Item[] = world.items): Item[] {
   return items.filter((item) => kinds.includes(item.kind));
 }
 
-function finiteCounter(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
-  return value;
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseStat(raw: unknown): Stat | null {
-  if (!raw || typeof raw !== "object") return null;
-  const c = finiteCounter((raw as Stat).c);
-  const w = finiteCounter((raw as Stat).w);
+function nonNegInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function parseStat(value: unknown): Stat | null {
+  if (!isPlainRecord(value)) return null;
+  const c = nonNegInt(value.c);
+  const w = nonNegInt(value.w);
   if (c === null || w === null) return null;
   return { c, w };
 }
@@ -71,16 +76,17 @@ function parseStat(raw: unknown): Stat | null {
 export function parseMemory(raw: string | null): Memory {
   if (!raw) return EMPTY;
   try {
-    const parsed = JSON.parse(raw) as Partial<Memory>;
-    if (!parsed || typeof parsed !== "object" || !parsed.byId || typeof parsed.byId !== "object") return EMPTY;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainRecord(parsed) || !isPlainRecord(parsed.byId)) return EMPTY;
     const byId: Record<string, Stat> = {};
     for (const [id, entry] of Object.entries(parsed.byId)) {
+      if (UNSAFE_KEYS.has(id)) continue;
       const stat = parseStat(entry);
       if (stat) byId[id] = stat;
     }
-    const bestStreak = finiteCounter(parsed.bestStreak) ?? 0;
-    const streak = finiteCounter(parsed.streak) ?? 0;
-    const rounds = finiteCounter(parsed.rounds) ?? 0;
+    const streak = nonNegInt(parsed.streak) ?? 0;
+    const bestStreak = Math.max(nonNegInt(parsed.bestStreak) ?? 0, streak);
+    const rounds = nonNegInt(parsed.rounds) ?? 0;
     return { byId, bestStreak, streak, rounds };
   } catch {
     return EMPTY;
