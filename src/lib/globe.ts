@@ -462,13 +462,24 @@ function isAntimeridianCutEdge(a: LonLat, b: LonLat): boolean {
   return Math.min(a[1], b[1]) < -80;
 }
 
-function densify(line: LonLat[]): LonLat[] {
+/** Shared US–Canada border along ~49°N (continent reveal should not stroke it as internal highlight). */
+export function isUsCanadaFortyNinthEdge(a: LonLat, b: LonLat): boolean {
+  if (Math.abs(a[1] - 49) > 0.45 || Math.abs(b[1] - 49) > 0.45) return false;
+  if (Math.abs(a[1] - b[1]) > 0.25) return false;
+  const midLon = (a[0] + b[0]) / 2;
+  if (midLon < -141 || midLon > -89) return false;
+  return Math.abs(b[0] - a[0]) > 0.2;
+}
+
+type EdgeSkip = (a: LonLat, b: LonLat) => boolean;
+
+function densify(line: LonLat[], edgeSkip?: EdgeSkip): LonLat[] {
   if (line.length < 2) return line;
   const out: LonLat[] = [];
   for (let i = 0; i < line.length - 1; i++) {
     const a = line[i];
     const b = line[i + 1];
-    if (isAntimeridianCutEdge(a, b)) {
+    if (isAntimeridianCutEdge(a, b) || edgeSkip?.(a, b)) {
       out.push(a);
       out.push([Number.NaN, Number.NaN]);
       continue;
@@ -490,8 +501,8 @@ function densify(line: LonLat[]): LonLat[] {
   return out;
 }
 
-function packLine(line: LonLat[]): Float32Array {
-  const pts = densify(line);
+function packLine(line: LonLat[], edgeSkip?: EdgeSkip): Float32Array {
+  const pts = densify(line, edgeSkip);
   const a = new Float32Array(pts.length * 3);
   for (let i = 0; i < pts.length; i++) {
     const lon = pts[i][0];
@@ -512,18 +523,17 @@ function packLine(line: LonLat[]): Float32Array {
   return a;
 }
 
-function packGeom(geometry: Geom): Float32Array[] {
+function packGeom(geometry: Geom, edgeSkip?: EdgeSkip): Float32Array[] {
   return ringsOf(geometry)
     .filter((ring) => ring.length > 2)
     .map((ring) => {
       const closed =
         ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? ring : [...ring, ring[0]];
-      return packLine(closed);
+      return packLine(closed, edgeSkip);
     });
 }
 
 const countryMesh = new Map<string, Float32Array[]>();
-const continentDrawMesh = new Map<string, Float32Array[]>();
 const lakeMesh = new Map<string, Float32Array[]>();
 const seaMesh = new Map<string, Float32Array[]>();
 const oceanMesh = new Map<string, Float32Array[]>();
@@ -535,33 +545,8 @@ const allRivers: Float32Array[] = [];
 const allSeas: Float32Array[] = [];
 const gratLines: Float32Array[] = [];
 
-function unionContinentDrawGeometries(continentName: string): Geom[] {
-  let acc: PcMultiPolygon | null = null;
-  for (const geom of continentHighlightGeometries(continentName)) {
-    const part = multiPolygonFromGeom(geom);
-    acc = acc ? (polygonClipping.union(acc, part) as PcMultiPolygon) : part;
-  }
-  if (!acc) return [];
-  return geomsFromPcMulti(acc);
-}
-
-function rebuildContinentDrawMeshes(w: World) {
-  continentDrawMesh.clear();
-  for (const c of w.continents) {
-    const meshes: Float32Array[] = [];
-    for (const geom of unionContinentDrawGeometries(c.name)) meshes.push(...packGeom(geom));
-    continentDrawMesh.set(c.name, meshes);
-  }
-}
-
-/** Unioned land meshes for continent reveals (no internal country borders). */
-export function continentDrawMeshes(continentName: string): Float32Array[] {
-  return continentDrawMesh.get(continentName) ?? [];
-}
-
 function initMeshes(w: World) {
   countryMesh.clear();
-  continentDrawMesh.clear();
   lakeMesh.clear();
   seaMesh.clear();
   oceanMesh.clear();
@@ -590,7 +575,7 @@ function initMeshes(w: World) {
   }
   for (const ocean of w.oceans) oceanMesh.set(ocean.id, packGeom(ocean.geometry));
   for (const river of w.rivers) {
-    const mesh = river.lines.filter((line) => line.length > 1).map(packLine);
+    const mesh = river.lines.filter((line) => line.length > 1).map((line) => packLine(line));
     riverMesh.set(river.id, mesh);
     allRivers.push(...mesh);
   }
@@ -605,7 +590,6 @@ function initMeshes(w: World) {
     for (let lat = -80; lat <= 80; lat += 3) line.push([lon, lat]);
     gratLines.push(packLine(line));
   }
-  rebuildContinentDrawMeshes(w);
 }
 
 /** Globe view after a quiz answer animates to an item anchor (matches contour-app). */
@@ -943,8 +927,8 @@ function splitCountryNeedsContinentMesh(country: Country) {
   return country.id === "country:rus" || country.id === "country:tur" || country.id === "country:fra";
 }
 
-function appendClippedRing(meshes: Float32Array[], ring: LonLat[]) {
-  if (ring.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [ring] }));
+function appendClippedRing(meshes: Float32Array[], ring: LonLat[], edgeSkip?: EdgeSkip) {
+  if (ring.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [ring] }, edgeSkip));
 }
 
 /** West of the Bosphorus (29°E); matches {@link continentOf} Thrace / European Istanbul. */
@@ -1117,12 +1101,16 @@ function continentHighlightGeometries(continentName: string): Geom[] {
   return geoms;
 }
 
-function packGeomForContinent(country: Country, geometry: Geom, continentName: string): Float32Array[] {
+function packGeomForContinent(country: Country, geometry: Geom, continentName: string, edgeSkip?: EdgeSkip): Float32Array[] {
   const meshes: Float32Array[] = [];
   for (const ring of ringsForCountryContinent(country, geometry, continentName)) {
-    appendClippedRing(meshes, ring);
+    appendClippedRing(meshes, ring, edgeSkip);
   }
   return meshes;
+}
+
+function highlightStrokeEdgeSkip(continentName: string): EdgeSkip | undefined {
+  return continentName === "North America" ? isUsCanadaFortyNinthEdge : undefined;
 }
 
 /** Land meshes for one split country (Russia / Turkey) on a continent highlight. */
@@ -1142,6 +1130,21 @@ export function continentHighlightMeshes(continentName: string): Float32Array[] 
       continue;
     }
     if (continentOf(c, c.anchor) === continentName) meshes.push(...(countryMesh.get(c.id) ?? []));
+  }
+  return meshes;
+}
+
+/** Highlight outline meshes; skips artificial / internal seams (dateline cut, US–Canada 49th on NA). */
+export function continentHighlightStrokeMeshes(continentName: string): Float32Array[] {
+  const edgeSkip = highlightStrokeEdgeSkip(continentName);
+  const meshes: Float32Array[] = [];
+  for (const c of world.countries) {
+    if (c.aliasOf) continue;
+    if (splitCountryNeedsContinentMesh(c)) {
+      meshes.push(...packGeomForContinent(c, c.geometry, continentName, edgeSkip));
+      continue;
+    }
+    if (continentOf(c, c.anchor) === continentName) meshes.push(...packGeom(c.geometry, edgeSkip));
   }
   return meshes;
 }
@@ -1547,19 +1550,10 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: Ge
   const stroke = "#8fd7b0";
 
   if (item.kind === "continent") {
-    const meshes = continentDrawMeshes(item.name);
-    if (!meshes.length) return;
+    const meshes = continentHighlightMeshes(item.name);
     fillGeomFast(ctx, meshes, eye, fill);
-    const borders = continentHighlightMeshes(item.name);
-    if (borders.length) {
-      ctx.lineWidth = 0.65;
-      ctx.strokeStyle = "rgba(58, 49, 38, 0.28)";
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      strokeMeshes(ctx, borders, eye);
-      ctx.stroke();
-    }
-    strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
+    const strokes = continentHighlightStrokeMeshes(item.name);
+    strokeGeomFast(ctx, strokes, eye, 1.6, stroke);
     return;
   }
 

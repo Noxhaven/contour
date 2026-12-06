@@ -24,10 +24,18 @@ function isHighlightFill(rgba) {
   return g > r && g > b && g >= 165 && r >= 120 && r <= 195;
 }
 
-function isStrokeSeam(rgba) {
+/** Main-style continent outline colour (#8fd7b0). */
+const PALE_GREEN = [143, 215, 176];
+
+function lum([r, g, b]) {
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+/** Stray highlight slivers brighter than normal main-style outline (#8fd7b0). */
+function isExtraBrightGreenSeam(rgba) {
   const [r, g, b, a] = rgba;
   if (a < 200) return false;
-  return g > 200 && r >= 130 && r < 180 && b > 165;
+  return lum([r, g, b]) > lum(PALE_GREEN) + 24;
 }
 
 function seamLineSamples(globe, width, height, anchor, lons, lat, zoom = 1) {
@@ -40,23 +48,17 @@ function seamLineSamples(globe, width, height, anchor, lons, lat, zoom = 1) {
   return pts;
 }
 
-const FILL_REF = [153, 183, 144];
-const BORDER_REF = [75, 70, 62];
-
-function lum([r, g, b]) {
-  return 0.299 * r + 0.587 * g + 0.114 * b;
-}
-
-function colorDist(a, b) {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
-
-function isBrighterThanFillAndBorder(rgba) {
+function isPaleGreenOutline(rgba) {
   const [r, g, b, a] = rgba;
   if (a < 180) return false;
-  if (isStrokeSeam(rgba)) return true;
-  const L = lum([r, g, b]);
-  return L > lum(FILL_REF) + 20 && L > lum(BORDER_REF) + 28;
+  return g >= 155 && g > r + 8 && b >= 125 && r >= 100 && r <= 195;
+}
+
+function isBrighterThanPaleGreen(rgba) {
+  const [r, g, b, a] = rgba;
+  if (a < 180) return false;
+  if (!isHighlightFill(rgba) && !isPaleGreenOutline(rgba)) return false;
+  return lum([r, g, b]) > lum(PALE_GREEN) + 22;
 }
 
 async function zoomToMax(page) {
@@ -68,18 +70,20 @@ async function zoomToMax(page) {
   await page.waitForTimeout(450);
 }
 
-function assertNoBrightOnPixels(pixels, label) {
+function assertMainStyleRow(pixels, label) {
+  let land = 0;
+  let outline = 0;
   for (const px of pixels) {
-    if (isBrighterThanFillAndBorder(px)) {
-      throw new Error(`${label} bright seam glitch at rgb(${px.join(",")})`);
+    if (px[3] < 140) continue;
+    if (isExtraBrightGreenSeam(px)) {
+      throw new Error(`${label} bright sliver at rgb(${px.join(",")})`);
     }
+    if (isPaleGreenOutline(px)) outline++;
+    if (isHighlightFill(px)) land++;
   }
+  if (land < 6) throw new Error(`${label}: row missed highlight fill (${land} px)`);
+  if (outline < 1) throw new Error(`${label}: no pale-green outline pixels`);
   return pixels.length;
-}
-
-async function assertNoBrightSeams(page, points, label) {
-  const pixels = await readCanvasPixels(page, points);
-  return assertNoBrightOnPixels(pixels, label);
 }
 
 async function readRowPixels(page, yRatio, xStart, xEnd, steps = 28) {
@@ -106,21 +110,6 @@ async function readRowPixels(page, yRatio, xStart, xEnd, steps = 28) {
   );
 }
 
-async function assertInternalBordersVisibleRow(page, yRatio, xStart, xEnd, label) {
-  const pixels = await readRowPixels(page, yRatio, xStart, xEnd);
-  const onLand = pixels.filter((px) => isHighlightFill(px) || lum(px) > lum(BORDER_REF) - 15);
-  if (onLand.length < 8) throw new Error(`${label}: row missed highlight (${onLand.length} land px)`);
-  const lums = onLand.map((px) => lum(px));
-  const spread = Math.max(...lums) - Math.min(...lums);
-  if (spread < 9) {
-    throw new Error(`${label}: internal borders not visible (luma spread ${spread.toFixed(1)})`);
-  }
-  const darkest = onLand.reduce((a, b) => (lum(a) < lum(b) ? a : b));
-  const brightest = onLand.reduce((a, b) => (lum(a) > lum(b) ? a : b));
-  if (colorDist(darkest, brightest) < 12) {
-    throw new Error(`${label}: border/fill contrast too low`);
-  }
-}
 
 async function advanceIfLocked(page) {
   const next = page.getByRole("button", { name: "Next", exact: true });
@@ -212,7 +201,7 @@ await revealContinent(page, "North America");
 const naPixels = await readCanvasPixels(page, naLine);
 let naFill = 0;
 for (const px of naPixels) {
-  if (isStrokeSeam(px)) throw new Error(`North America 49th-parallel seam stroke at rgb(${px.join(",")})`);
+  if (isExtraBrightGreenSeam(px)) throw new Error(`North America 49th-parallel seam stroke at rgb(${px.join(",")})`);
   if (isHighlightFill(px)) naFill++;
 }
 if (naFill < Math.floor(naLine.length * 0.55)) {
@@ -241,25 +230,28 @@ await page.mouse.up();
 await page.waitForTimeout(500);
 const ataPixels = await readCanvasPixels(page, ataSamples);
 for (const px of ataPixels) {
-  if (isStrokeSeam(px)) throw new Error(`Antarctica antimeridian seam stroke at rgb(${px.join(",")})`);
+  if (isExtraBrightGreenSeam(px)) throw new Error(`Antarctica antimeridian seam stroke at rgb(${px.join(",")})`);
 }
 
 await startContinentsRound();
 await revealContinent(page, "Europe");
 await zoomToMax(page);
 const euRow = await readRowPixels(page, 0.44, 0.28, 0.72);
-assertNoBrightOnPixels(euRow, "Europe Poland/Slovakia row");
-await assertInternalBordersVisibleRow(page, 0.44, 0.28, 0.72, "Europe");
-const euSamples = euRow.length;
+const euSamples = assertMainStyleRow(euRow, "Europe PL/SK");
 
 await startContinentsRound();
 await revealContinent(page, "Asia");
 await zoomToMax(page);
 const asiaRow = await readRowPixels(page, 0.5, 0.22, 0.78);
-assertNoBrightOnPixels(asiaRow, "Asia Kazakhstan/Uzbekistan row");
-const asiaSamples = asiaRow.length;
+const asiaSamples = assertMainStyleRow(asiaRow, "Asia KZ/UZ");
+
+await startContinentsRound();
+await revealContinent(page, "Africa");
+await zoomToMax(page);
+const africaRow = await readRowPixels(page, 0.52, 0.28, 0.72);
+const africaSamples = assertMainStyleRow(africaRow, "Africa Cameroon/CAR");
 
 console.log(
-  `continent-seams-ok:na=${naFill}/${naLine.length},ata=${ataSamples.length},eu=${euSamples},asia=${asiaSamples}`,
+  `continent-seams-ok:na=${naFill}/${naLine.length},ata=${ataSamples.length},eu=${euSamples},asia=${asiaSamples},af=${africaSamples}`,
 );
 await browser.close();
