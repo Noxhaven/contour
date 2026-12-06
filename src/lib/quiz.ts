@@ -54,18 +54,39 @@ export function poolFor(cat: CatId, items: Item[] = world.items): Item[] {
   return items.filter((item) => kinds.includes(item.kind));
 }
 
-/** Parse what was saved in localStorage. Anything unusable becomes an empty memory. */
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonNegInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function parseStat(value: unknown): Stat | null {
+  if (!isPlainRecord(value)) return null;
+  const c = nonNegInt(value.c);
+  const w = nonNegInt(value.w);
+  if (c === null || w === null) return null;
+  return { c, w };
+}
+
 export function parseMemory(raw: string | null): Memory {
   if (!raw) return EMPTY;
   try {
-    const parsed = JSON.parse(raw) as Partial<Memory>;
-    if (!parsed || typeof parsed !== "object" || !parsed.byId) return EMPTY;
-    return {
-      byId: parsed.byId,
-      bestStreak: parsed.bestStreak ?? 0,
-      streak: parsed.streak ?? 0,
-      rounds: parsed.rounds ?? 0,
-    };
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainRecord(parsed) || !isPlainRecord(parsed.byId)) return EMPTY;
+    const byId: Record<string, Stat> = {};
+    for (const [id, entry] of Object.entries(parsed.byId)) {
+      if (UNSAFE_KEYS.has(id)) continue;
+      const stat = parseStat(entry);
+      if (stat) byId[id] = stat;
+    }
+    const streak = nonNegInt(parsed.streak) ?? 0;
+    const bestStreak = Math.max(nonNegInt(parsed.bestStreak) ?? 0, streak);
+    const rounds = nonNegInt(parsed.rounds) ?? 0;
+    return { byId, bestStreak, streak, rounds };
   } catch {
     return EMPTY;
   }

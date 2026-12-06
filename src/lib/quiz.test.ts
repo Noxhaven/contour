@@ -110,6 +110,57 @@ describe("parseMemory", () => {
     expect(parseMemory(JSON.stringify(saved))).toEqual(saved);
     expect(parseMemory('{"byId":{"a":{"c":1,"w":0}}}')).toEqual({ byId: { a: { c: 1, w: 0 } }, bestStreak: 0, streak: 0, rounds: 0 });
   });
+
+  it("rejects non-object byId payloads (arrays, primitives, null)", () => {
+    expect(parseMemory('{"byId":[]}')).toBe(EMPTY);
+    expect(parseMemory('{"byId":"oops"}')).toBe(EMPTY);
+    expect(parseMemory('{"byId":123}')).toBe(EMPTY);
+    expect(parseMemory('{"byId":true}')).toBe(EMPTY);
+  });
+
+  it("drops malformed, negative, fractional, or prototype-polluting stat entries", () => {
+    const payload = JSON.stringify({
+      byId: {
+        a: { c: 2, w: 1 },
+        badType: { c: "2", w: 0 },
+        neg: { c: 1, w: -3 },
+        frac: { c: 1.5, w: 0 },
+        missing: { c: 1 },
+        nullEntry: null,
+        arr: [1, 2],
+      },
+      bestStreak: "bad",
+      streak: -4,
+      rounds: 2.5,
+    });
+    const parsed = parseMemory(payload);
+    expect(parsed).toEqual({
+      byId: { a: { c: 2, w: 1 } },
+      bestStreak: 0,
+      streak: 0,
+      rounds: 0,
+    });
+    const protoParsed = parseMemory('{"byId":{"__proto__":{"c":1,"w":0},"constructor":{"c":1,"w":0},"a":{"c":1,"w":0}}}');
+    expect(Object.keys(protoParsed.byId)).toEqual(["a"]);
+    expect(Object.getPrototypeOf(protoParsed.byId)).toBe(Object.prototype);
+  });
+
+  it("keeps weights positive and finite and bestStreak >= streak for arbitrary corrupt inputs", () => {
+    const corrupt = [
+      '{"byId":{"a":{"c":1,"w":"bad"},"b":{"c":1,"w":-10}}}',
+      '{"byId":{"a":{"c":null,"w":null}}}',
+      '{"byId":{},"streak":4,"bestStreak":1}',
+    ];
+    for (const raw of corrupt) {
+      const m = parseMemory(raw);
+      expect(m.bestStreak).toBeGreaterThanOrEqual(m.streak);
+      for (const item of [A, B]) {
+        const w = weightOf(m, item);
+        expect(Number.isFinite(w) && w > 0).toBe(true);
+      }
+      expect(weightedSample([A, B], m, 2, seq(0.1, 0.9))).toHaveLength(2);
+    }
+  });
 });
 
 describe("weightedSample", () => {
