@@ -2,6 +2,7 @@ import {
   geoContains,
   geoDistance,
   geoOrthographic,
+  geoPath,
   type GeoProjection,
 } from "d3-geo";
 
@@ -912,49 +913,70 @@ function clipRingLon(ring: LonLat[], lon: number, keepWest: boolean): LonLat[] {
   );
 }
 
-/** Fan-split a ring; each triangle is kept when its centroid scores for {@link continentName}. */
-function packFanForContinent(country: Country, geometry: Geom, continentName: string): Float32Array[] {
-  const meshes: Float32Array[] = [];
-  for (const ring of ringsOf(geometry)) {
-    const closed = closeRing(openRing(ring));
-    if (closed.length < 4) continue;
-    for (let i = 1; i < closed.length - 2; i++) {
-      const tri: LonLat[] = [closed[0], closed[i], closed[i + 1]];
-      const centroid: LonLat = [
-        (tri[0][0] + tri[1][0] + tri[2][0]) / 3,
-        (tri[0][1] + tri[1][1] + tri[2][1]) / 3,
-      ];
-      if (continentOf(country, centroid) !== continentName) continue;
-      meshes.push(...packGeom({ type: "Polygon", coordinates: [tri] }));
-    }
-  }
-  return meshes;
+function clipRingLat(ring: LonLat[], lat: number, keepNorth: boolean): LonLat[] {
+  return clipRing(
+    ring,
+    (ll) => (keepNorth ? ll[1] >= lat : ll[1] <= lat),
+    (a, b) => intersectLat(a, b, lat),
+  );
 }
 
-function packGeomForContinent(country: Country, geometry: Geom, continentName: string): Float32Array[] {
+function appendClippedRing(meshes: Float32Array[], ring: LonLat[]) {
+  if (ring.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [ring] }));
+}
+
+/** Closed polygon rings for one country's share of a continent highlight. */
+export function ringsForCountryContinent(country: Country, geometry: Geom, continentName: string): LonLat[][] {
+  const out: LonLat[][] = [];
   if (country.id === "country:rus") {
-    const meshes: Float32Array[] = [];
     const keepWest = continentName === "Europe";
     for (const ring of ringsOf(geometry)) {
       const clipped = clipRingLon(ring, 60, keepWest);
-      if (clipped.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [clipped] }));
+      if (clipped.length >= 4) out.push(clipped);
     }
-    return meshes;
+    return out;
   }
 
-  if (country.id === "country:tur" && continentName === "Europe") {
-    const meshes: Float32Array[] = [];
+  if (country.id === "country:tur") {
     for (const ring of ringsOf(geometry)) {
-      let clipped = clipRingLon(ring, 29, true);
-      clipped = clipRing(clipped, (ll) => ll[1] >= 40.5, (a, b) => intersectLat(a, b, 40.5));
-      if (clipped.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [clipped] }));
+      if (continentName === "Europe") {
+        let clipped = clipRing(ring, (ll) => ll[0] < 29, (a, b) => intersectLon(a, b, 29));
+        clipped = clipRing(clipped, (ll) => ll[1] > 40.5, (a, b) => intersectLat(a, b, 40.5));
+        if (clipped.length >= 4) out.push(clipped);
+        continue;
+      }
+      const east = clipRingLon(ring, 29, false);
+      const south = clipRingLat(ring, 40.5, false);
+      if (east.length >= 4) out.push(east);
+      if (south.length >= 4) out.push(south);
     }
-    return meshes;
+    return out;
   }
 
-  if (country.id === "country:tur") return packFanForContinent(country, geometry, continentName);
+  return [];
+}
 
-  return packFanForContinent(country, geometry, continentName);
+function continentHighlightGeometries(continentName: string): Geom[] {
+  const geoms: Geom[] = [];
+  for (const c of world.countries) {
+    if (c.aliasOf) continue;
+    if (splitCountryNeedsContinentMesh(c)) {
+      for (const ring of ringsForCountryContinent(c, c.geometry, continentName)) {
+        geoms.push({ type: "Polygon", coordinates: [ring] });
+      }
+      continue;
+    }
+    if (continentOf(c, c.anchor) === continentName) geoms.push(c.geometry);
+  }
+  return geoms;
+}
+
+function packGeomForContinent(country: Country, geometry: Geom, continentName: string): Float32Array[] {
+  const meshes: Float32Array[] = [];
+  for (const ring of ringsForCountryContinent(country, geometry, continentName)) {
+    appendClippedRing(meshes, ring);
+  }
+  return meshes;
 }
 
 /** Land meshes for one split country (Russia / Turkey) on a continent highlight. */
@@ -1374,14 +1396,21 @@ function meshesFor(map: Map<string, Float32Array[]>, id: string) {
   return map.get(id) ?? [];
 }
 
-function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: GeoProjection, item: Item) {
+function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, projection: GeoProjection, item: Item) {
   const fill = "rgba(31, 138, 85, 0.38)";
   const stroke = "#8fd7b0";
 
   if (item.kind === "continent") {
-    const meshes = continentHighlightMeshes(item.name);
-    fillGeomFast(ctx, meshes, eye, fill);
-    strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
+    const path = geoPath(projection, ctx);
+    ctx.beginPath();
+    for (const geometry of continentHighlightGeometries(item.name)) {
+      path(featureOf(geometry));
+    }
+    ctx.fillStyle = fill;
+    ctx.fill("evenodd");
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
     return;
   }
 

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { geoContains } from "d3-geo";
 import { describe, expect, it } from "vitest";
 import rawJson from "@/data/atlas.json";
 import {
@@ -42,6 +43,107 @@ function packedMeshCentroids(meshes: Float32Array[]): LonLat[] {
 function meshesNear(meshes: Float32Array[], lon: number, lat: number, toleranceDeg = 7): boolean {
   for (const [vLon, vLat] of packedMeshCentroids(meshes)) {
     if (Math.hypot(vLon - lon, vLat - lat) <= toleranceDeg) return true;
+  }
+  return false;
+}
+
+function meshVerticesLonLat(mesh: Float32Array): LonLat[] {
+  const out: LonLat[] = [];
+  for (let i = 0; i < mesh.length; i += 3) {
+    const x = mesh[i];
+    const y = mesh[i + 1];
+    const z = mesh[i + 2];
+    out.push([(Math.atan2(y, x) * 180) / Math.PI, (Math.asin(z) * 180) / Math.PI]);
+  }
+  return out;
+}
+
+function ringFromMesh(mesh: Float32Array): LonLat[] {
+  const pts = meshVerticesLonLat(mesh);
+  if (pts.length < 3) return pts;
+  const end = pts[pts.length - 1];
+  if (pts[0][0] === end[0] && pts[0][1] === end[1]) return pts;
+  return [...pts, pts[0]];
+}
+
+function meshPlanarArea(mesh: Float32Array): number {
+  const pts = meshVerticesLonLat(mesh);
+  if (pts.length < 3) return 0;
+  const end = pts[pts.length - 1];
+  const open =
+    pts[0][0] === end[0] && pts[0][1] === end[1] ? pts.slice(0, -1) : pts;
+  let sum = 0;
+  for (let i = 0; i < open.length; i++) {
+    const j = (i + 1) % open.length;
+    sum += open[i][0] * open[j][1] - open[j][0] * open[i][1];
+  }
+  return Math.abs(sum) / 2;
+}
+
+function pointInLonLatRing(ll: LonLat, ring: LonLat[]): boolean {
+  const x = ll[0];
+  const y = ll[1];
+  const end = ring[ring.length - 1];
+  const pts = ring[0][0] === end[0] && ring[0][1] === end[1] ? ring.slice(0, -1) : ring;
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i][0];
+    const yi = pts[i][1];
+    const xj = pts[j][0];
+    const yj = pts[j][1];
+    const crosses = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+    if (crosses) inside = !inside;
+  }
+  return inside;
+}
+
+function pointInHighlightMeshes(ll: LonLat, meshes: Float32Array[]): boolean {
+  for (const mesh of meshes) {
+    const ring = ringFromMesh(mesh);
+    if (ring.length < 4) continue;
+    if (pointInLonLatRing(ll, ring)) return true;
+  }
+  return false;
+}
+
+/** Sample points near clip lines may miss after lon/lat ↔ sphere conversion; nudge slightly inward. */
+function pointCoveredByMeshes(ll: LonLat, meshes: Float32Array[]): boolean {
+  if (pointInHighlightMeshes(ll, meshes)) return true;
+  const nudges: LonLat[] = [
+    [0.08, 0],
+    [-0.08, 0],
+    [0, 0.08],
+    [0, -0.08],
+  ];
+  for (const [dlon, dlat] of nudges) {
+    if (pointInHighlightMeshes([ll[0] + dlon, ll[1] + dlat], meshes)) return true;
+  }
+  return false;
+}
+
+type TestGeom = { type: "Polygon" | "MultiPolygon"; coordinates: LonLat[][] | LonLat[][][] };
+
+function nearCountryBorder(geometry: TestGeom, ll: LonLat, toleranceDeg = 0.35): boolean {
+  const rings =
+    geometry.type === "Polygon"
+      ? (geometry.coordinates as LonLat[][])
+      : (geometry.coordinates as LonLat[][][]).flat();
+  for (const ring of rings) {
+    const pts =
+      ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+        ? ring.slice(0, -1)
+        : ring;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len2 = dx * dx + dy * dy;
+      const t = len2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((ll[0] - a[0]) * dx + (ll[1] - a[1]) * dy) / len2));
+      const px = a[0] + t * dx;
+      const py = a[1] + t * dy;
+      if (Math.hypot(ll[0] - px, ll[1] - py) <= toleranceDeg) return true;
+    }
   }
   return false;
 }
@@ -327,6 +429,68 @@ describe("continent highlight meshes", () => {
       expect(continentOf(rus!, c)).toBe("Asia");
     }
     expect(continentHighlightMeshes("Europe").length).toBeGreaterThan(europeRus.length);
+  });
+
+  it("uses solid clipped rings: vertices stay inside the country and coverage matches continentOf", () => {
+    const rus = world.countries.find((c) => c.id === "country:rus");
+    const tur = world.countries.find((c) => c.id === "country:tur");
+    expect(rus && tur).toBeTruthy();
+
+    const cases = [
+      { country: rus!, meshes: countryContinentHighlightMeshes("country:rus", "Europe") },
+      { country: rus!, meshes: countryContinentHighlightMeshes("country:rus", "Asia") },
+      { country: tur!, meshes: countryContinentHighlightMeshes("country:tur", "Europe") },
+      { country: tur!, meshes: countryContinentHighlightMeshes("country:tur", "Asia") },
+    ];
+
+    for (const { country, meshes } of cases) {
+      expect(meshes.length).toBeGreaterThan(0);
+      let totalArea = 0;
+      for (const mesh of meshes) {
+        expect(mesh.length / 3).toBeGreaterThanOrEqual(4);
+        totalArea += meshPlanarArea(mesh);
+        for (const ll of meshVerticesLonLat(mesh)) {
+          const inside = geoContains(
+            { type: "Feature", properties: {}, geometry: country.geometry },
+            ll,
+          );
+          expect(inside || nearCountryBorder(country.geometry as TestGeom, ll)).toBe(true);
+        }
+      }
+      expect(totalArea).toBeGreaterThan(1);
+    }
+
+    const europeTur = countryContinentHighlightMeshes("country:tur", "Europe");
+    const asiaTur = countryContinentHighlightMeshes("country:tur", "Asia");
+  const turFeat = { type: "Feature" as const, properties: {}, geometry: tur!.geometry };
+    let turkeySamples = 0;
+    for (let lon = 26; lon <= 44.5; lon += 0.75) {
+      for (let lat = 36; lat <= 42.5; lat += 0.35) {
+        const ll: LonLat = [lon, lat];
+        if (!geoContains(turFeat, ll)) continue;
+        turkeySamples++;
+        const scored = continentOf(tur!, ll);
+        if (scored === "Europe") expect(pointCoveredByMeshes(ll, europeTur)).toBe(true);
+        if (scored === "Asia") expect(pointCoveredByMeshes(ll, asiaTur)).toBe(true);
+      }
+    }
+    expect(turkeySamples).toBeGreaterThan(40);
+
+    const europeRus = countryContinentHighlightMeshes("country:rus", "Europe");
+    const asiaRus = countryContinentHighlightMeshes("country:rus", "Asia");
+    const rusFeat = { type: "Feature" as const, properties: {}, geometry: rus!.geometry };
+    let rusSamples = 0;
+    for (let lon = 28; lon <= 150; lon += 4) {
+      for (let lat = 48; lat <= 68; lat += 2) {
+        const ll: LonLat = [lon, lat];
+        if (!geoContains(rusFeat, ll)) continue;
+        rusSamples++;
+        const scored = continentOf(rus!, ll);
+        if (scored === "Europe") expect(pointCoveredByMeshes(ll, europeRus)).toBe(true);
+        if (scored === "Asia") expect(pointCoveredByMeshes(ll, asiaRus)).toBe(true);
+      }
+    }
+    expect(rusSamples).toBeGreaterThan(20);
   });
 });
 
