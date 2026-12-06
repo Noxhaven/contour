@@ -971,7 +971,7 @@ function identifyContinent(
 
 function identifyPoly<T extends Item & { geometry: Geom }>(
   list: T[],
-  projection: GeoProjection,
+  _projection: GeoProjection,
   eye: Eye,
   ll: LonLat,
   x: number,
@@ -1231,7 +1231,7 @@ function meshesFor(map: Map<string, Float32Array[]>, id: string) {
   return map.get(id) ?? [];
 }
 
-function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, projection: GeoProjection, item: Item) {
+function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: GeoProjection, item: Item) {
   const fill = "rgba(31, 138, 85, 0.38)";
   const stroke = "#8fd7b0";
 
