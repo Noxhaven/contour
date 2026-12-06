@@ -375,6 +375,43 @@ function eyeOf(width: number, height: number, projection: GeoProjection): Eye {
   };
 }
 
+function eyeFromProjection(projection: GeoProjection): Eye {
+  const [cx, cy] = projection.translate();
+  const [rotLon, rotLat] = projection.rotate();
+  const lon0 = -rotLon * RAD;
+  const lat0 = -rotLat * RAD;
+  return {
+    cl: Math.cos(lon0),
+    sl: Math.sin(lon0),
+    cp: Math.cos(lat0),
+    sp: Math.sin(lat0),
+    cx,
+    cy,
+    scale: projection.scale(),
+  };
+}
+
+/** Same rotation / back-face rules as mesh drawing (not d3's forward alone). */
+export function lonLatScreen(projection: GeoProjection, lon: number, lat: number): [number, number] | null {
+  return lonLatToEyeScreen(eyeFromProjection(projection), lon, lat);
+}
+
+function lonLatToEyeScreen(eye: Eye, lon: number, lat: number): [number, number] | null {
+  const { cl, sl, cp, sp, cx, cy, scale } = eye;
+  const λ = lon * RAD;
+  const φ = lat * RAD;
+  const c = Math.cos(φ);
+  const xg = c * Math.cos(λ);
+  const yg = c * Math.sin(λ);
+  const zg = Math.sin(φ);
+  const east = yg * cl - xg * sl;
+  const mid = xg * cl + yg * sl;
+  const yv = cp * zg - sp * mid;
+  const zv = sp * zg + cp * mid;
+  if (zv < -0.0008) return null;
+  return [cx + scale * east, cy - scale * yv];
+}
+
 function limbArc(ctx: CanvasRenderingContext2D, eye: Eye, a0: number, a1: number) {
   let delta = a1 - a0;
   if (delta > Math.PI) delta -= Math.PI * 2;
@@ -576,25 +613,25 @@ function segDistPx(px: number, py: number, ax: number, ay: number, bx: number, b
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
-function pointPx(projection: GeoProjection, lon: number, lat: number, x: number, y: number) {
-  const p = projection([lon, lat]);
+function pointPx(eye: Eye, lon: number, lat: number, x: number, y: number) {
+  const p = lonLatToEyeScreen(eye, lon, lat);
   if (!p) return Infinity;
   return Math.hypot(x - p[0], y - p[1]);
 }
 
-function linePx(projection: GeoProjection, lines: LonLat[][], x: number, y: number) {
+function linePx(eye: Eye, lines: LonLat[][], x: number, y: number) {
   let min = Infinity;
   for (const line of lines) {
     let prev: [number, number] | null = null;
     for (const [lon, lat] of line) {
-      const p = projection([lon, lat]);
+      const p = lonLatToEyeScreen(eye, lon, lat);
       if (!p) {
         prev = null;
         continue;
       }
       if (prev) min = Math.min(min, segDistPx(x, y, prev[0], prev[1], p[0], p[1]));
       min = Math.min(min, Math.hypot(x - p[0], y - p[1]));
-      prev = [p[0], p[1]];
+      prev = p;
     }
   }
   return min;
@@ -607,8 +644,8 @@ function ringsOf(geometry: Geom): LonLat[][] {
   return out;
 }
 
-function borderPx(projection: GeoProjection, geometry: Geom, x: number, y: number) {
-  return linePx(projection, ringsOf(geometry), x, y);
+function borderPx(eye: Eye, geometry: Geom, x: number, y: number) {
+  return linePx(eye, ringsOf(geometry), x, y);
 }
 
 function contains(geometry: Geom, ll: LonLat) {
@@ -659,16 +696,17 @@ export function hitTest(item: Item, projection: GeoProjection, x: number, y: num
   if (!ll || !Number.isFinite(ll[0]) || !Number.isFinite(ll[1])) return { status: "off" };
   const here: LonLat = [ll[0], ll[1]];
   const scale = projection.scale();
+  const eye = eyeFromProjection(projection);
 
-  if (item.kind === "country") return judge(item, identifyCountry(projection, here, x, y, item));
-  if (item.kind === "continent") return judge(item, identifyContinent(projection, here, x, y));
-  if (item.kind === "lake") return judge(item, identifyPoly(world.lakes, projection, here, x, y));
-  if (item.kind === "sea") return judge(item, identifyPoly(world.seas, projection, here, x, y));
-  if (item.kind === "ocean") return identifyOcean(item, projection, here, x, y);
-  if (item.kind === "river") return judge(item, identifyLines(world.rivers, (r) => r.lines, projection, x, y, scale, 220));
-  if (item.kind === "range") return judge(item, identifyLines(world.ranges, (r) => [r.line], projection, x, y, scale, 180));
-  if (item.kind === "peak") return judge(item, identifyPoints(world.peaks, projection, here, x, y, scale, 150));
-  return judge(item, identifyPoints(world.volcanoes, projection, here, x, y, scale, 150));
+  if (item.kind === "country") return judge(item, identifyCountry(projection, eye, here, x, y, item));
+  if (item.kind === "continent") return judge(item, identifyContinent(projection, eye, here, x, y));
+  if (item.kind === "lake") return judge(item, identifyPoly(world.lakes, projection, eye, here, x, y));
+  if (item.kind === "sea") return judge(item, identifyPoly(world.seas, projection, eye, here, x, y));
+  if (item.kind === "ocean") return identifyOcean(item, projection, eye, here, x, y);
+  if (item.kind === "river") return judge(item, identifyLines(world.rivers, (r) => r.lines, eye, x, y, scale, 220));
+  if (item.kind === "range") return judge(item, identifyLines(world.ranges, (r) => [r.line], eye, x, y, scale, 180));
+  if (item.kind === "peak") return judge(item, identifyPoints(world.peaks, eye, here, x, y, scale, 150));
+  return judge(item, identifyPoints(world.volcanoes, eye, here, x, y, scale, 150));
 }
 
 function judge(target: Item, found: { status: "ambiguous" } | { status: "none" } | { status: "item"; item: Item }): Hit {
@@ -682,6 +720,7 @@ const MICRO_INLAND_KM = 12;
 
 function identifyCountry(
   projection: GeoProjection,
+  eye: Eye,
   ll: LonLat,
   x: number,
   y: number,
@@ -698,7 +737,7 @@ function identifyCountry(
   let nearestPx = Infinity;
   for (const m of world.micros) {
     const dKm = geoDistance(ll, [m.lon, m.lat]) * 6371;
-    const dPx = pointPx(projection, m.lon, m.lat, x, y);
+    const dPx = pointPx(eye, m.lon, m.lat, x, y);
     if (dKm < nearestKm) {
       nearest = m;
       nearestKm = dKm;
@@ -725,7 +764,7 @@ function identifyCountry(
   let second = Infinity;
   for (const c of world.countries) {
     if (!c.quiz || c.aliasOf) continue;
-    const d = borderPx(projection, c.geometry, x, y);
+    const d = borderPx(eye, c.geometry, x, y);
     if (d < bestPx) {
       second = bestPx;
       bestPx = d;
@@ -740,11 +779,12 @@ function identifyCountry(
 
 function identifyContinent(
   projection: GeoProjection,
+  eye: Eye,
   ll: LonLat,
   x: number,
   y: number,
 ): { status: "ambiguous" } | { status: "none" } | { status: "item"; item: Item } {
-  const country = identifyCountry(projection, ll, x, y);
+  const country = identifyCountry(projection, eye, ll, x, y);
   if (country.status !== "item") return country.status === "ambiguous" ? country : { status: "none" };
   const found = country.item;
   if (found.kind !== "country") return { status: "none" };
@@ -760,6 +800,7 @@ function identifyContinent(
 function identifyPoly<T extends Item & { geometry: Geom }>(
   list: T[],
   projection: GeoProjection,
+  eye: Eye,
   ll: LonLat,
   x: number,
   y: number,
@@ -771,7 +812,7 @@ function identifyPoly<T extends Item & { geometry: Geom }>(
   let bestPx = 14;
   let second = Infinity;
   for (const item of list) {
-    const d = borderPx(projection, item.geometry, x, y);
+    const d = borderPx(eye, item.geometry, x, y);
     if (d < bestPx) {
       second = bestPx;
       bestPx = d;
@@ -782,12 +823,12 @@ function identifyPoly<T extends Item & { geometry: Geom }>(
   return best ? { status: "item", item: best } : { status: "none" };
 }
 
-function identifyOcean(target: Item, projection: GeoProjection, ll: LonLat, x: number, y: number): Hit {
-  const sea = identifyPoly(world.seas, projection, ll, x, y);
+function identifyOcean(target: Item, projection: GeoProjection, eye: Eye, ll: LonLat, x: number, y: number): Hit {
+  const sea = identifyPoly(world.seas, projection, eye, ll, x, y);
   if (sea.status === "item") return { status: "wrong", picked: sea.item };
   if (sea.status === "ambiguous") return { status: "ambiguous" };
   if (countryContaining(ll)) return { status: "wrong", picked: null };
-  const ocean = identifyPoly(world.oceans, projection, ll, x, y);
+  const ocean = identifyPoly(world.oceans, projection, eye, ll, x, y);
   if (ocean.status === "ambiguous") return { status: "ambiguous" };
   if (ocean.status === "none") return { status: "wrong", picked: null };
   if (ocean.item.id === target.id) return { status: "correct" };
@@ -797,7 +838,7 @@ function identifyOcean(target: Item, projection: GeoProjection, ll: LonLat, x: n
 function identifyLines<T extends Item>(
   list: T[],
   lines: (item: T) => LonLat[][],
-  projection: GeoProjection,
+  eye: Eye,
   x: number,
   y: number,
   scale: number,
@@ -805,7 +846,7 @@ function identifyLines<T extends Item>(
 ): { status: "ambiguous" } | { status: "none" } | { status: "item"; item: Item } {
   const scored = list
     .map((item) => {
-      const dPx = linePx(projection, lines(item), x, y);
+      const dPx = linePx(eye, lines(item), x, y);
       return { item, dPx, dKm: dPx * kmPerPx(scale) };
     })
     .filter((s) => s.dPx < 22)
@@ -821,7 +862,7 @@ function identifyLines<T extends Item>(
 
 function identifyPoints<T extends Item & { lon: number; lat: number }>(
   list: T[],
-  projection: GeoProjection,
+  eye: Eye,
   ll: LonLat,
   x: number,
   y: number,
@@ -831,7 +872,7 @@ function identifyPoints<T extends Item & { lon: number; lat: number }>(
   const scored = list
     .map((item) => ({
       item,
-      dPx: pointPx(projection, item.lon, item.lat, x, y),
+      dPx: pointPx(eye, item.lon, item.lat, x, y),
       dKm: geoDistance(ll, [item.lon, item.lat]) * 6371,
     }))
     .sort((a, b) => a.dKm - b.dKm);
@@ -974,21 +1015,21 @@ export function drawScene(
     strokeMeshes(ctx, lines, eye);
     ctx.stroke();
     for (const peak of world.peaks) {
-      const p = projection([peak.lon, peak.lat]);
+      const p = lonLatToEyeScreen(eye, peak.lon, peak.lat);
       if (p) drawPeak(ctx, p[0], p[1], INK, false);
     }
   }
 
   if (focus === "volcano") {
     for (const v of world.volcanoes) {
-      const p = projection([v.lon, v.lat]);
+      const p = lonLatToEyeScreen(eye, v.lon, v.lat);
       if (p) drawVolcano(ctx, p[0], p[1], "#8d3d32", false);
     }
   }
 
   if (focus === "country") {
     for (const m of world.micros) {
-      const p = projection([m.lon, m.lat]);
+      const p = lonLatToEyeScreen(eye, m.lon, m.lat);
       if (!p) continue;
       ctx.beginPath();
       ctx.arc(p[0], p[1], 3.2, 0, Math.PI * 2);
@@ -1003,7 +1044,7 @@ export function drawScene(
   if (scene.highlight) paintHighlight(ctx, eye, projection, scene.highlight);
 
   if (scene.mark) {
-    const p = projection(scene.mark.ll);
+    const p = lonLatToEyeScreen(eye, scene.mark.ll[0], scene.mark.ll[1]);
     if (p) {
       ctx.beginPath();
       ctx.arc(p[0], p[1], 6.5, 0, Math.PI * 2);
@@ -1036,7 +1077,7 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, projection: Geo
   if (item.kind === "country") {
     const micro = world.micros.find((m) => m.id === item.id);
     if (micro) {
-      const p = projection([micro.lon, micro.lat]);
+      const p = lonLatToEyeScreen(eye, micro.lon, micro.lat);
       if (!p) return;
       ctx.beginPath();
       ctx.arc(p[0], p[1], 8, 0, Math.PI * 2);
@@ -1074,7 +1115,7 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, projection: Geo
       ? world.peaks.find((p) => p.id === item.id)
       : world.volcanoes.find((p) => p.id === item.id);
   if (!point) return;
-  const p = projection([point.lon, point.lat]);
+  const p = lonLatToEyeScreen(eye, point.lon, point.lat);
   if (!p) return;
   ctx.beginPath();
   ctx.arc(p[0], p[1], 11, 0, Math.PI * 2);

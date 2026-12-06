@@ -7,6 +7,7 @@ import {
   hitTest,
   lerpAngle,
   loadWorld,
+  lonLatScreen,
   makeProjection,
   world,
   type Item,
@@ -167,7 +168,7 @@ export function ContourApp() {
       canvas.width = bw;
       canvas.height = bh;
     }
-    const ctx = canvas.getContext("2d", { alpha: true, desynchronized: true });
+    const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const base = Math.min(width, height) * 0.46;
@@ -183,7 +184,7 @@ export function ContourApp() {
     const label = labelRef.current;
     const anchor = labelAnchor.current;
     if (label) {
-      const point = anchor ? projection(anchor) : null;
+      const point = anchor ? lonLatScreen(projection, anchor[0], anchor[1]) : null;
       if (!point) label.style.opacity = "0";
       else {
         label.style.opacity = "1";
@@ -228,7 +229,7 @@ export function ContourApp() {
         paintRef.current();
         dirty.current = false;
       }
-      if (spinning.current || flight.current) frame = requestAnimationFrame(loop);
+      if (spinning.current || flight.current || dirty.current) frame = requestAnimationFrame(loop);
       else running = false;
     };
     kickRef.current = () => {
