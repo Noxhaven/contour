@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Compass, Droplets, Flag, Flame, Globe, Minus, Mountain, Plus, RotateCcw, Shuffle, Spline, Waves } from "lucide-react";
 import {
   clampScale,
@@ -512,7 +512,7 @@ export function ContourApp() {
     );
   })();
 
-  const misses = phase === "result" && round ? round.items.filter((item, index) => round.turns[index] && !round.turns[index].ok) : [];
+  const misses = phase === "result" && round ? round.items.filter((_, index) => round.turns[index] && !round.turns[index].ok) : [];
 
   if (!mapReady) {
     return (
