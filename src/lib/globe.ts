@@ -1548,14 +1548,18 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: Ge
 
   if (item.kind === "continent") {
     const meshes = continentDrawMeshes(item.name);
-    if (meshes.length) {
-      // Per-part land + highlight hides country ink and antialiasing gaps between union polygons.
-      for (const mesh of meshes) {
-        fillGeomFast(ctx, [mesh], eye, LAND);
-        fillGeomFast(ctx, [mesh], eye, fill);
-      }
-      strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
+    if (!meshes.length) return;
+    fillGeomFast(ctx, meshes, eye, fill);
+    const borders = continentHighlightMeshes(item.name);
+    if (borders.length) {
+      ctx.lineWidth = 0.65;
+      ctx.strokeStyle = "rgba(58, 49, 38, 0.28)";
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      strokeMeshes(ctx, borders, eye);
+      ctx.stroke();
     }
+    strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
     return;
   }
 

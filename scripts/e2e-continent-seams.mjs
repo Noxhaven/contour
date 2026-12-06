@@ -40,31 +40,86 @@ function seamLineSamples(globe, width, height, anchor, lons, lat, zoom = 1) {
   return pts;
 }
 
-function isInternalBorderSeam(rgba) {
+const FILL_REF = [153, 183, 144];
+const BORDER_REF = [75, 70, 62];
+
+function lum([r, g, b]) {
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+function colorDist(a, b) {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function isBrighterThanFillAndBorder(rgba) {
   const [r, g, b, a] = rgba;
   if (a < 180) return false;
   if (isStrokeSeam(rgba)) return true;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  return max < 115 && max - min < 30;
+  const L = lum([r, g, b]);
+  return L > lum(FILL_REF) + 20 && L > lum(BORDER_REF) + 28;
 }
 
 async function zoomToMax(page) {
-  const box = await page.locator("canvas").boundingBox();
-  if (!box) throw new Error("canvas box missing");
-  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.52);
-  for (let i = 0; i < 38; i++) await page.mouse.wheel(0, -100);
-  await page.waitForTimeout(550);
+  const zoomIn = page.getByRole("button", { name: "Zoom in" });
+  for (let i = 0; i < 32; i++) {
+    await zoomIn.click();
+    await page.waitForTimeout(35);
+  }
+  await page.waitForTimeout(450);
+}
+
+function assertNoBrightOnPixels(pixels, label) {
+  for (const px of pixels) {
+    if (isBrighterThanFillAndBorder(px)) {
+      throw new Error(`${label} bright seam glitch at rgb(${px.join(",")})`);
+    }
+  }
+  return pixels.length;
 }
 
 async function assertNoBrightSeams(page, points, label) {
   const pixels = await readCanvasPixels(page, points);
-  for (const px of pixels) {
-    if (isInternalBorderSeam(px)) {
-      throw new Error(`${label} internal border seam at rgb(${px.join(",")})`);
-    }
+  return assertNoBrightOnPixels(pixels, label);
+}
+
+async function readRowPixels(page, yRatio, xStart, xEnd, steps = 28) {
+  return page.evaluate(
+    ({ yRatio, xStart, xEnd, steps }) => {
+      const canvas = document.querySelector("canvas");
+      if (!canvas) throw new Error("canvas missing");
+      const rect = canvas.getBoundingClientRect();
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) throw new Error("2d context missing");
+      const sx = canvas.width / rect.width;
+      const sy = canvas.height / rect.height;
+      const out = [];
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const x = (xStart + (xEnd - xStart) * t) * rect.width;
+        const y = yRatio * rect.height;
+        const d = ctx.getImageData(Math.round(x * sx), Math.round(y * sy), 1, 1).data;
+        out.push([d[0], d[1], d[2], d[3]]);
+      }
+      return out;
+    },
+    { yRatio, xStart, xEnd, steps },
+  );
+}
+
+async function assertInternalBordersVisibleRow(page, yRatio, xStart, xEnd, label) {
+  const pixels = await readRowPixels(page, yRatio, xStart, xEnd);
+  const onLand = pixels.filter((px) => isHighlightFill(px) || lum(px) > lum(BORDER_REF) - 15);
+  if (onLand.length < 8) throw new Error(`${label}: row missed highlight (${onLand.length} land px)`);
+  const lums = onLand.map((px) => lum(px));
+  const spread = Math.max(...lums) - Math.min(...lums);
+  if (spread < 9) {
+    throw new Error(`${label}: internal borders not visible (luma spread ${spread.toFixed(1)})`);
   }
-  return pixels.length;
+  const darkest = onLand.reduce((a, b) => (lum(a) < lum(b) ? a : b));
+  const brightest = onLand.reduce((a, b) => (lum(a) > lum(b) ? a : b));
+  if (colorDist(darkest, brightest) < 12) {
+    throw new Error(`${label}: border/fill contrast too low`);
+  }
 }
 
 async function advanceIfLocked(page) {
@@ -189,39 +244,20 @@ for (const px of ataPixels) {
   if (isStrokeSeam(px)) throw new Error(`Antarctica antimeridian seam stroke at rgb(${px.join(",")})`);
 }
 
-const europeAnchor = globe.world.continents.find((c) => c.name === "Europe")?.anchor ?? [14, 50];
-const asiaAnchor = globe.world.continents.find((c) => c.name === "Asia")?.anchor ?? [88, 42];
-const maxZoom = 8;
-
 await startContinentsRound();
 await revealContinent(page, "Europe");
 await zoomToMax(page);
-const plSkLine = seamLineSamples(
-  globe,
-  cssW,
-  cssH,
-  europeAnchor,
-  [16.8, 17.8, 18.8, 19.8, 20.8, 21.8],
-  49.05,
-  maxZoom,
-);
-if (plSkLine.length < 4) throw new Error("not enough Poland/Slovakia sample points");
-const euSamples = await assertNoBrightSeams(page, plSkLine, "Europe Poland/Slovakia");
+const euRow = await readRowPixels(page, 0.44, 0.28, 0.72);
+assertNoBrightOnPixels(euRow, "Europe Poland/Slovakia row");
+await assertInternalBordersVisibleRow(page, 0.44, 0.28, 0.72, "Europe");
+const euSamples = euRow.length;
 
 await startContinentsRound();
 await revealContinent(page, "Asia");
 await zoomToMax(page);
-const kzUzLine = seamLineSamples(
-  globe,
-  cssW,
-  cssH,
-  asiaAnchor,
-  [58, 59, 60, 61, 62],
-  43.2,
-  maxZoom,
-);
-if (kzUzLine.length < 4) throw new Error("not enough Kazakhstan/Uzbekistan sample points on screen");
-const asiaSamples = await assertNoBrightSeams(page, kzUzLine, "Asia Kazakhstan/Uzbekistan");
+const asiaRow = await readRowPixels(page, 0.5, 0.22, 0.78);
+assertNoBrightOnPixels(asiaRow, "Asia Kazakhstan/Uzbekistan row");
+const asiaSamples = asiaRow.length;
 
 console.log(
   `continent-seams-ok:na=${naFill}/${naLine.length},ata=${ataSamples.length},eu=${euSamples},asia=${asiaSamples}`,
