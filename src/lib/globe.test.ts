@@ -502,16 +502,41 @@ describe("continent highlight meshes", () => {
     expect(tur).toBeTruthy();
     const ANKARA: LonLat = [32.85, 39.93];
     const KAYSERI: LonLat = [35.5, 38.7];
-    // Natural Earth Turkey land reaches ~28.5°E; 28.97, 41.01 is the strait, not inside the polygon.
-    const ISTANBUL_EU: LonLat = [28.5, 41.1];
+    const ISTANBUL_EU_LAND: LonLat = [28.5, 41.1];
 
     expect(continentOf(tur!, ANKARA)).toBe("Asia");
     expect(continentOf(tur!, KAYSERI)).toBe("Asia");
-    expect(continentOf(tur!, ISTANBUL_EU)).toBe("Europe");
+    expect(continentOf(tur!, ISTANBUL_EU_LAND)).toBe("Europe");
 
     expect(continentHighlightCovers("Asia", ANKARA)).toBe(true);
     expect(continentHighlightCovers("Asia", KAYSERI)).toBe(true);
-    expect(continentHighlightCovers("Europe", ISTANBUL_EU)).toBe(true);
+    expect(continentHighlightCovers("Europe", ISTANBUL_EU_LAND)).toBe(true);
+  });
+
+  it("splits Istanbul by the Bosphorus meridian (29°E) for scoring and reveals", () => {
+    const tur = world.countries.find((c) => c.id === "country:tur");
+    expect(tur).toBeTruthy();
+    const FATIH: LonLat = [28.95, 41.01];
+    const KADIKOY: LonLat = [29.03, 40.99];
+    const USKUDAR: LonLat = [29.02, 41.03];
+    const ISTANBUL_ASIA_LAND: LonLat = [29.15, 41.0];
+    const IZMIR: LonLat = [27.14, 38.42];
+
+    expect(continentOf(tur!, FATIH)).toBe("Europe");
+    expect(continentOf(tur!, KADIKOY)).toBe("Asia");
+    expect(continentOf(tur!, USKUDAR)).toBe("Asia");
+    expect(continentOf(tur!, IZMIR)).toBe("Asia");
+
+    expect(continentHighlightCovers("Europe", [28.5, 41.1])).toBe(true);
+    expect(continentHighlightCovers("Europe", ISTANBUL_ASIA_LAND)).toBe(false);
+    expect(continentHighlightCovers("Asia", ISTANBUL_ASIA_LAND)).toBe(true);
+    expect(continentHighlightCovers("Asia", IZMIR)).toBe(true);
+    expect(continentHighlightCovers("Europe", IZMIR)).toBe(false);
+
+    expect(continentAtPoint(ISTANBUL_ASIA_LAND)).toBe("Asia");
+    expect(tap("continent:asia", ISTANBUL_ASIA_LAND)).toEqual({ status: "correct" });
+    const wrongEurope = tap("continent:europe", ISTANBUL_ASIA_LAND);
+    expect(wrongEurope.status === "wrong" && wrongEurope.picked?.id).toBe("continent:asia");
   });
 
   it("highlights each sample point on exactly one continent reveal with no stacked Turkey fills", () => {
