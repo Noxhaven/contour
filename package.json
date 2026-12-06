@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:e2e": "node scripts/e2e-home-button.mjs && node e2e/questions-per-quiz.mjs",
+    "test:e2e": "node scripts/e2e-home-button.mjs && node e2e/questions-per-quiz.mjs && node scripts/e2e-continent-seams.mjs",
     "build:atlas": "node scripts/build-atlas.mjs"
   },
   "dependencies": {

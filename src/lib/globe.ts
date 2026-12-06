@@ -453,12 +453,28 @@ export function resetWorldStateForTests() {
 
 const RAD = Math.PI / 180;
 
-function densify(line: LonLat[]): LonLat[] {
+/** Natural Earth dateline cuts toward the south pole (Antarctica); not ordinary coasts at ±180°. */
+function isAntimeridianCutEdge(a: LonLat, b: LonLat): boolean {
+  const aCut = Math.abs(Math.abs(a[0]) - 180) < 0.02;
+  const bCut = Math.abs(Math.abs(b[0]) - 180) < 0.02;
+  if (!aCut || !bCut) return false;
+  if (a[0] * b[0] < 0) return false;
+  return Math.min(a[1], b[1]) < -80;
+}
+
+type EdgeSkip = (a: LonLat, b: LonLat) => boolean;
+
+function densify(line: LonLat[], edgeSkip?: EdgeSkip): LonLat[] {
   if (line.length < 2) return line;
   const out: LonLat[] = [];
   for (let i = 0; i < line.length - 1; i++) {
     const a = line[i];
     const b = line[i + 1];
+    if (isAntimeridianCutEdge(a, b) || edgeSkip?.(a, b)) {
+      out.push(a);
+      out.push([Number.NaN, Number.NaN]);
+      continue;
+    }
     out.push(a);
     let dlon = b[0] - a[0];
     if (dlon > 180) dlon -= 360;
@@ -476,12 +492,20 @@ function densify(line: LonLat[]): LonLat[] {
   return out;
 }
 
-function packLine(line: LonLat[]): Float32Array {
-  const pts = densify(line);
+function packLine(line: LonLat[], edgeSkip?: EdgeSkip): Float32Array {
+  const pts = densify(line, edgeSkip);
   const a = new Float32Array(pts.length * 3);
   for (let i = 0; i < pts.length; i++) {
-    const λ = pts[i][0] * RAD;
-    const φ = pts[i][1] * RAD;
+    const lon = pts[i][0];
+    const lat = pts[i][1];
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) {
+      a[i * 3] = Number.NaN;
+      a[i * 3 + 1] = Number.NaN;
+      a[i * 3 + 2] = Number.NaN;
+      continue;
+    }
+    const λ = lon * RAD;
+    const φ = lat * RAD;
     const c = Math.cos(φ);
     a[i * 3] = c * Math.cos(λ);
     a[i * 3 + 1] = c * Math.sin(λ);
@@ -490,13 +514,13 @@ function packLine(line: LonLat[]): Float32Array {
   return a;
 }
 
-function packGeom(geometry: Geom): Float32Array[] {
+function packGeom(geometry: Geom, edgeSkip?: EdgeSkip): Float32Array[] {
   return ringsOf(geometry)
     .filter((ring) => ring.length > 2)
     .map((ring) => {
       const closed =
         ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1] ? ring : [...ring, ring[0]];
-      return packLine(closed);
+      return packLine(closed, edgeSkip);
     });
 }
 
@@ -542,7 +566,7 @@ function initMeshes(w: World) {
   }
   for (const ocean of w.oceans) oceanMesh.set(ocean.id, packGeom(ocean.geometry));
   for (const river of w.rivers) {
-    const mesh = river.lines.filter((line) => line.length > 1).map(packLine);
+    const mesh = river.lines.filter((line) => line.length > 1).map((line) => packLine(line));
     riverMesh.set(river.id, mesh);
     allRivers.push(...mesh);
   }
@@ -557,6 +581,17 @@ function initMeshes(w: World) {
     for (let lat = -80; lat <= 80; lat += 3) line.push([lon, lat]);
     gratLines.push(packLine(line));
   }
+}
+
+/** Globe view after a quiz answer animates to an item anchor (matches contour-app). */
+export function revealProjection(width: number, height: number, anchor: LonLat, zoom = 1): GeoProjection {
+  const base = Math.min(width, height) * 0.46;
+  const scale = clampScale(base * zoom, base);
+  return makeProjection(width, height, {
+    rotate: [-anchor[0], Math.max(-82, Math.min(82, -anchor[1]))],
+    scale,
+    base,
+  });
 }
 
 type Eye = { cl: number; sl: number; cp: number; sp: number; cx: number; cy: number; scale: number };
@@ -639,6 +674,13 @@ function fillMeshes(ctx: CanvasRenderingContext2D, meshes: Float32Array[], eye: 
       const xg = mesh[i * 3];
       const yg = mesh[i * 3 + 1];
       const zg = mesh[i * 3 + 2];
+      if (!Number.isFinite(xg)) {
+        if (exitAng != null && openAng != null && !Number.isNaN(openAng)) limbArc(ctx, eye, exitAng, openAng);
+        exitAng = null;
+        openAng = null;
+        have = false;
+        continue;
+      }
       const east = yg * cl - xg * sl;
       const mid = xg * cl + yg * sl;
       const yv = cp * zg - sp * mid;
@@ -727,6 +769,10 @@ function strokeMeshes(ctx: CanvasRenderingContext2D, meshes: Float32Array[], eye
       const xg = mesh[i * 3];
       const yg = mesh[i * 3 + 1];
       const zg = mesh[i * 3 + 2];
+      if (!Number.isFinite(xg)) {
+        have = false;
+        continue;
+      }
       const east = yg * cl - xg * sl;
       const mid = xg * cl + yg * sl;
       const yv = cp * zg - sp * mid;
@@ -872,8 +918,8 @@ function splitCountryNeedsContinentMesh(country: Country) {
   return country.id === "country:rus" || country.id === "country:tur" || country.id === "country:fra";
 }
 
-function appendClippedRing(meshes: Float32Array[], ring: LonLat[]) {
-  if (ring.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [ring] }));
+function appendClippedRing(meshes: Float32Array[], ring: LonLat[], edgeSkip?: EdgeSkip) {
+  if (ring.length >= 4) meshes.push(...packGeom({ type: "Polygon", coordinates: [ring] }, edgeSkip));
 }
 
 /** West of the Bosphorus (29°E); matches {@link continentOf} Thrace / European Istanbul. */
@@ -1046,10 +1092,10 @@ function continentHighlightGeometries(continentName: string): Geom[] {
   return geoms;
 }
 
-function packGeomForContinent(country: Country, geometry: Geom, continentName: string): Float32Array[] {
+function packGeomForContinent(country: Country, geometry: Geom, continentName: string, edgeSkip?: EdgeSkip): Float32Array[] {
   const meshes: Float32Array[] = [];
   for (const ring of ringsForCountryContinent(country, geometry, continentName)) {
-    appendClippedRing(meshes, ring);
+    appendClippedRing(meshes, ring, edgeSkip);
   }
   return meshes;
 }
