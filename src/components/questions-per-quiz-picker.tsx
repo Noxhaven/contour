@@ -23,11 +23,6 @@ function offsetForIndex(index: number) {
   return (WINDOW_HEIGHT - ROW) / 2 - index * ROW;
 }
 
-function indexFromOffset(px: number) {
-  const raw = (WINDOW_HEIGHT / 2 - ROW / 2 - px) / ROW;
-  return Math.min(PICKER_QUESTION_OPTIONS.length - 1, Math.max(0, Math.round(raw)));
-}
-
 function wheelDeltaPx(event: WheelEvent) {
   let dy = event.deltaY;
   if (event.deltaMode === 1) dy *= ROW;
@@ -46,7 +41,9 @@ export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Prop
   const [offset, setOffset] = useState(() => offsetForIndex(index));
   const [dragging, setDragging] = useState(false);
   const offsetRef = useRef(offset);
-  const drag = useRef<{ y: number; off: number; moved: boolean; tapChoice?: QuestionsChoice } | null>(null);
+  const drag = useRef<{ y: number; off: number; startIndex: number; moved: boolean; tapChoice?: QuestionsChoice } | null>(
+    null,
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const valueRef = useRef(value);
   const onChangeRef = useRef(onChange);
@@ -122,7 +119,13 @@ export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Prop
     if (event.button !== 0) return;
     event.stopPropagation();
     listRef.current?.setPointerCapture(event.pointerId);
-    drag.current = { y: event.clientY, off: offsetRef.current, moved: !tapChoice, tapChoice };
+    drag.current = {
+      y: event.clientY,
+      off: offsetRef.current,
+      startIndex: indexOfChoice(valueRef.current),
+      moved: !tapChoice,
+      tapChoice,
+    };
     setDragging(true);
     onEngageChange?.(true);
   };
@@ -140,8 +143,7 @@ export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Prop
     if (!drag.current.moved) return;
     const min = offsetForIndex(PICKER_QUESTION_OPTIONS.length - 1);
     const max = offsetForIndex(0);
-    const shifted = dy >= 0 ? drag.current.off + dy : drag.current.off - dy;
-    const next = Math.min(max, Math.max(min, shifted));
+    const next = Math.min(max, Math.max(min, drag.current.off + dy));
     offsetRef.current = next;
     setOffset(next);
   };
@@ -149,11 +151,15 @@ export function QuestionsPerQuizPicker({ value, onChange, onEngageChange }: Prop
   const endPointer = (event: React.PointerEvent) => {
     if (!drag.current) return;
     event.stopPropagation();
-    const { tapChoice, moved } = drag.current;
+    const { tapChoice, moved, startIndex, y } = drag.current;
     drag.current = null;
     setDragging(false);
     if (tapChoice && !moved) selectChoice(tapChoice);
-    else selectIndex(indexFromOffset(offsetRef.current));
+    else {
+      const dy = event.clientY - y;
+      const steps = Math.round(dy / ROW);
+      selectIndex(startIndex - steps);
+    }
     onEngageChange?.(false);
   };
 

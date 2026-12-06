@@ -9,6 +9,7 @@ import {
   makeItems,
   maxQuestionsForCat,
   parseMemory,
+  loadQuestionsPerQuiz,
   parseQuestionsPerQuiz,
   poolFor,
   recordAnswer,
@@ -210,6 +211,8 @@ describe("weightedSample", () => {
 
 describe("parseQuestionsPerQuiz", () => {
   it("defaults invalid or missing values to 10", () => {
+    expect(loadQuestionsPerQuiz(null)).toBe(10);
+    expect(loadQuestionsPerQuiz("")).toBe(10);
     expect(parseQuestionsPerQuiz(null)).toBe(10);
     expect(parseQuestionsPerQuiz("")).toBe(10);
     expect(parseQuestionsPerQuiz("99")).toBe(10);

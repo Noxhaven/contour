@@ -18,13 +18,14 @@ import {
   type View,
 } from "@/lib/globe";
 import {
+  DEFAULT_QUESTION_COUNT,
   EMPTY,
   QUESTIONS_PER_QUIZ_KEY,
   STORAGE_KEY,
   accuracy,
+  loadQuestionsPerQuiz,
   makeItems,
   parseMemory,
-  parseQuestionsPerQuiz,
   poolFor,
   recordAnswer,
   recordReveal,
@@ -123,7 +124,9 @@ export function ContourApp() {
   const [lock, setLock] = useState<Lock | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [review, setReview] = useState<Item | null>(null);
-  const [questionsPerQuiz, setQuestionsPerQuiz] = useState<QuestionsChoice>(10);
+  const [questionsPerQuiz, setQuestionsPerQuiz] = useState<QuestionsChoice>(DEFAULT_QUESTION_COUNT);
+  const questionsTouched = useRef(false);
+  const hadStoredQuestions = useRef(false);
   const [pickerEngaged, setPickerEngaged] = useState(false);
   const pickerEngagedRef = useRef(false);
 
@@ -150,13 +153,15 @@ export function ContourApp() {
       qRaw = null;
     }
     setMemory(parseMemory(raw));
-    setQuestionsPerQuiz(parseQuestionsPerQuiz(qRaw));
+    hadStoredQuestions.current = qRaw !== null && qRaw.trim() !== "";
+    setQuestionsPerQuiz(loadQuestionsPerQuiz(qRaw));
     setHydrated(true);
     setPrefsHydrated(true);
   }, []);
 
   useEffect(() => {
     if (!prefsHydrated) return;
+    if (!questionsTouched.current && !hadStoredQuestions.current) return;
     try {
       localStorage.setItem(QUESTIONS_PER_QUIZ_KEY, JSON.stringify(questionsPerQuiz));
     } catch {
@@ -668,11 +673,17 @@ export function ContourApp() {
       >
         {phase === "home" && (
           <div className="flex flex-col gap-3">
-            <QuestionsPerQuizPicker
-              value={questionsPerQuiz}
-              onChange={setQuestionsPerQuiz}
-              onEngageChange={setPickerEngagedSync}
-            />
+            {prefsHydrated ? (
+              <QuestionsPerQuizPicker
+                key="questions-per-quiz"
+                value={questionsPerQuiz}
+                onChange={(choice) => {
+                  questionsTouched.current = true;
+                  setQuestionsPerQuiz(choice);
+                }}
+                onEngageChange={setPickerEngagedSync}
+              />
+            ) : null}
             <button
               type="button"
               onClick={() => start("mixed")}

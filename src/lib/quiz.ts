@@ -151,13 +151,15 @@ export function availableQuestionOptions(maxPool: number): QuestionsChoice[] {
 }
 
 /** Parse saved questions-per-quiz preference; invalid values become the default (10). */
-export function parseQuestionsPerQuiz(raw: string | null): QuestionsChoice {
-  if (raw === null) return DEFAULT_QUESTION_COUNT;
-  let value: unknown = raw;
+export function parseQuestionsPerQuiz(raw: string | null | undefined): QuestionsChoice {
+  if (raw === null || raw === undefined) return DEFAULT_QUESTION_COUNT;
+  const trimmed = raw.trim();
+  if (trimmed === "") return DEFAULT_QUESTION_COUNT;
+  let value: unknown = trimmed;
   try {
-    value = JSON.parse(raw);
+    value = JSON.parse(trimmed);
   } catch {
-    value = raw;
+    value = trimmed;
   }
   if (value === "all") return "all";
   if (typeof value === "number" && isQuestionCountOption(value)) return value;
@@ -167,6 +169,12 @@ export function parseQuestionsPerQuiz(raw: string | null): QuestionsChoice {
     if (Number.isInteger(n) && isQuestionCountOption(n)) return n;
   }
   return DEFAULT_QUESTION_COUNT;
+}
+
+/** Load preference when opening the app: no saved key always means default (10). */
+export function loadQuestionsPerQuiz(raw: string | null): QuestionsChoice {
+  if (raw === null || raw.trim() === "") return DEFAULT_QUESTION_COUNT;
+  return parseQuestionsPerQuiz(raw);
 }
 
 /** Snap a stored choice to something valid for the topic pool size. */

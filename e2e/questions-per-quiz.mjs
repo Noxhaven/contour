@@ -7,6 +7,12 @@ async function pickOption(picker, name) {
   await option.evaluate((el) => el.click());
 }
 
+async function assertSelected(picker, name) {
+  if ((await picker.getByRole("option", { name, exact: true }).getAttribute("aria-selected")) !== "true") {
+    throw new Error(`expected selected option ${name}`);
+  }
+}
+
 async function assertSelectedCentered(picker, label) {
   const deadline = Date.now() + 2500;
   let last = "";
@@ -29,8 +35,22 @@ async function assertSelectedCentered(picker, label) {
   throw new Error(`${label}: selected centre ${last}`);
 }
 
+async function dragPicker(picker, deltaY) {
+  const box = await picker.boundingBox();
+  if (!box) throw new Error("picker has no layout");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + deltaY, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+}
+
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 512, height: 844 } });
+
+await page.addInitScript(() => localStorage.clear());
 await page.goto(base, { waitUntil: "networkidle" });
 
 await page.getByText("Questions per quiz").waitFor({ timeout: 30_000 });
@@ -42,19 +62,16 @@ if (optionCount !== 7) {
   throw new Error(`expected 7 picker options on fresh load, got ${optionCount}`);
 }
 
-await assertSelectedCentered(picker, "fresh load");
+await assertSelected(picker, "10");
+await assertSelectedCentered(picker, "fresh storage default 10");
 
 await pickOption(picker, "5");
-if ((await picker.getByRole("option", { name: "5", exact: true }).getAttribute("aria-selected")) !== "true") {
-  throw new Error("clicking 5 did not select 5");
-}
+await assertSelected(picker, "5");
 await assertSelectedCentered(picker, "after click 5");
 
 await pickOption(picker, "10");
 await assertSelectedCentered(picker, "after click 10");
 
-const box = await picker.boundingBox();
-if (!box) throw new Error("picker has no layout");
 await picker.hover();
 await page.waitForTimeout(150);
 const globeWheelBefore = await canvas.getAttribute("data-globe-wheel");
@@ -63,37 +80,21 @@ const globeWheelAfter = await canvas.getAttribute("data-globe-wheel");
 if (globeWheelBefore !== globeWheelAfter) {
   throw new Error(`picker wheel reached globe zoom (${globeWheelBefore} -> ${globeWheelAfter})`);
 }
-if ((await picker.getByRole("option", { name: "15", exact: true }).getAttribute("aria-selected")) !== "true") {
-  throw new Error("wheel did not step one value to 15");
-}
+await assertSelected(picker, "15");
 await assertSelectedCentered(picker, "after wheel");
 
 await picker.focus();
 await page.keyboard.press("ArrowDown");
-if ((await picker.getByRole("option", { name: "20", exact: true }).getAttribute("aria-selected")) !== "true") {
-  throw new Error("arrow down did not step to 20");
-}
+await assertSelected(picker, "20");
 await assertSelectedCentered(picker, "after key down");
 
-await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-await page.mouse.down();
-await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 36, { steps: 8 });
-await page.mouse.up();
-await page.waitForTimeout(300);
-if ((await picker.getByRole("option", { name: "15", exact: true }).getAttribute("aria-selected")) !== "true") {
-  throw new Error(`drag down expected 15, got ${await picker.locator('[role="option"][aria-selected="true"]').innerText()}`);
-}
-await assertSelectedCentered(picker, "after drag down");
-
-await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-await page.mouse.down();
-await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 36, { steps: 8 });
-await page.mouse.up();
-await page.waitForTimeout(300);
-if ((await picker.getByRole("option", { name: "10", exact: true }).getAttribute("aria-selected")) !== "true") {
-  throw new Error(`drag up expected 10, got ${await picker.locator('[role="option"][aria-selected="true"]').innerText()}`);
-}
+await dragPicker(picker, -40);
+await assertSelected(picker, "25");
 await assertSelectedCentered(picker, "after drag up");
+
+await dragPicker(picker, 40);
+await assertSelected(picker, "20");
+await assertSelectedCentered(picker, "after drag down");
 
 await pickOption(picker, "15");
 await page.getByRole("button", { name: "Countries" }).click();
