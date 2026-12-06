@@ -54,24 +54,45 @@ export function poolFor(cat: CatId, items: Item[] = world.items): Item[] {
   return items.filter((item) => kinds.includes(item.kind));
 }
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonNegInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function parseStat(value: unknown): Stat | null {
+  if (!isPlainRecord(value)) return null;
+  const c = nonNegInt(value.c);
+  const w = nonNegInt(value.w);
+  if (c === null || w === null) return null;
+  return { c, w };
+}
+
 /** Parse what was saved in localStorage. Anything unusable becomes an empty memory. */
 export function parseMemory(raw: string | null): Memory {
   if (!raw) return EMPTY;
   try {
-    const parsed = JSON.parse(raw) as Partial<Memory>;
-    if (!parsed || typeof parsed !== "object" || !parsed.byId) return EMPTY;
-    return {
-      byId: parsed.byId,
-      bestStreak: parsed.bestStreak ?? 0,
-      streak: parsed.streak ?? 0,
-      rounds: parsed.rounds ?? 0,
-    };
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainRecord(parsed) || !isPlainRecord(parsed.byId)) return EMPTY;
+    const byId: Record<string, Stat> = {};
+    for (const [id, entry] of Object.entries(parsed.byId)) {
+      if (UNSAFE_KEYS.has(id)) continue;
+      const stat = parseStat(entry);
+      if (stat) byId[id] = stat;
+    }
+    const streak = nonNegInt(parsed.streak) ?? 0;
+    const bestStreak = Math.max(nonNegInt(parsed.bestStreak) ?? 0, streak);
+    const rounds = nonNegInt(parsed.rounds) ?? 0;
+    return { byId, bestStreak, streak, rounds };
   } catch {
     return EMPTY;
   }
 }
 
-/** Unseen items are weighted 1.7; each past miss adds 2, so weak spots come up more. */
 export function weightOf(memory: Memory, item: Item) {
   const stat = memory.byId[item.id];
   if (!stat) return 1.7;
@@ -114,7 +135,6 @@ export function makeItems(cat: CatId, memory: Memory, items: Item[] = world.item
   return weightedSample(pool, memory, Math.min(10, pool.length), rng);
 }
 
-/** Lifetime accuracy (0-100) over the given items, or null if none were ever answered. */
 export function accuracy(memory: Memory, items: Item[]) {
   let correct = 0;
   let wrong = 0;
@@ -128,7 +148,6 @@ export function accuracy(memory: Memory, items: Item[]) {
   return total ? Math.round((100 * correct) / total) : null;
 }
 
-/** A tap that was judged right or wrong. */
 export function recordAnswer(prev: Memory, item: Item, ok: boolean): Memory {
   const stat = prev.byId[item.id] ?? { c: 0, w: 0 };
   const streak = ok ? prev.streak + 1 : 0;
@@ -140,7 +159,6 @@ export function recordAnswer(prev: Memory, item: Item, ok: boolean): Memory {
   };
 }
 
-/** "Don't know": counts as a miss and breaks the streak. */
 export function recordReveal(prev: Memory, item: Item): Memory {
   const stat = prev.byId[item.id] ?? { c: 0, w: 0 };
   return {

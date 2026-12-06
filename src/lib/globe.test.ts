@@ -1,5 +1,19 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { clampScale, dragRotate, hitTest, lerpAngle, makeProjection, onGlobe, world, type Item, type LonLat } from "@/lib/globe";
+import rawJson from "@/data/atlas.json";
+import {
+  clampScale,
+  dragRotate,
+  hitTest,
+  lerpAngle,
+  lonLatScreen,
+  makeProjection,
+  onGlobe,
+  parseAtlas,
+  world,
+  type Item,
+  type LonLat,
+} from "@/lib/globe";
 
 const W = 400;
 const H = 400;
@@ -11,7 +25,6 @@ const item = (id: string) => {
   return found as Item;
 };
 
-/** Screen position of a place when the globe is centred on `center` (default: the place itself). */
 function view(place: LonLat, zoom = 1, center: LonLat = place) {
   const projection = makeProjection(W, H, { rotate: [-center[0], -center[1]], scale: BASE * zoom, base: BASE });
   const point = projection(place);
@@ -105,6 +118,17 @@ describe("hitTest: oceans, seas and land", () => {
     const hit = tap("continent:africa", [-52, -10]);
     expect(hit.status === "wrong" && hit.picked?.id).toBe("continent:south-america");
   });
+
+  it("splits Russia and Turkey by where the tap lands, not by a single continent label", () => {
+    expect(tap("continent:europe", [37.62, 55.75])).toEqual({ status: "correct" });
+    const vladivostok = tap("continent:europe", [131.89, 43.12]);
+    expect(vladivostok.status === "wrong" && vladivostok.picked?.id).toBe("continent:asia");
+    expect(tap("continent:asia", [131.89, 43.12])).toEqual({ status: "correct" });
+
+    expect(tap("continent:europe", [26.56, 41.68])).toEqual({ status: "correct" });
+    const ankara = tap("continent:europe", [32.85, 39.93]);
+    expect(ankara.status === "wrong" && ankara.picked?.id).toBe("continent:asia");
+  });
 });
 
 describe("hitTest: lines and points", () => {
@@ -119,6 +143,13 @@ describe("hitTest: lines and points", () => {
 
   it("a tap in the middle of a lake is the lake", () => {
     expect(tap("lake:lake-erie", [-81.3, 42.1], 4)).toEqual({ status: "correct" });
+  });
+
+  it("a river tap far from the line is wrong, not ambiguous", () => {
+    const nile = item("river:nile");
+    const hit = tap("river:nile", SAHARA, 2, nile.anchor);
+    expect(hit.status).toBe("wrong");
+    expect(hit).not.toEqual({ status: "ambiguous" });
   });
 });
 
@@ -152,6 +183,58 @@ describe("hitTest: taps in the void around the globe", () => {
   });
 });
 
+describe("dragRotate (play-mode globe turn)", () => {
+  it("changes on-screen position of a volcano anchor like pointer drag", () => {
+    const base = BASE;
+    const view = { rotate: [-115, -8] as [number, number], scale: base, base };
+    const agung: LonLat = [115.508, -8.343];
+    const before = lonLatScreen(makeProjection(W, H, view), agung[0], agung[1]);
+    view.rotate = dragRotate(view.rotate, 48, 28, view.scale);
+    const after = lonLatScreen(makeProjection(W, H, view), agung[0], agung[1]);
+    expect(before).not.toBeNull();
+    expect(after).not.toBeNull();
+    expect(Math.hypot(before![0] - after![0], before![1] - after![1])).toBeGreaterThan(8);
+  });
+});
+
+describe("lonLatScreen overlays track rotation", () => {
+  const FUJI: LonLat = [138.727, 35.361];
+  const MALTA: LonLat = [14.3754, 35.9375];
+  const AGUNG: LonLat = [115.508, -8.343];
+
+  it.each([
+    ["Mount Agung", AGUNG],
+    ["Fuji", FUJI],
+    ["Malta", MALTA],
+  ])("moves the %s marker when the globe rotates", (_name, place) => {
+    const viewA: [number, number] = [-place[0] + 25, -place[1]];
+    const viewB: [number, number] = [-place[0] - 25, Math.max(-82, Math.min(82, -place[1] + 10))];
+    const pA = makeProjection(W, H, { rotate: viewA, scale: BASE, base: BASE });
+    const pB = makeProjection(W, H, { rotate: viewB, scale: BASE, base: BASE });
+    const a = lonLatScreen(pA, place[0], place[1]);
+    const b = lonLatScreen(pB, place[0], place[1]);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    const dist = Math.hypot(a![0] - b![0], a![1] - b![1]);
+    expect(dist).toBeGreaterThan(12);
+  });
+
+  it("hides markers on the far side of the globe", () => {
+    const projection = makeProjection(W, H, { rotate: [80, -35], scale: BASE, base: BASE });
+    expect(lonLatScreen(projection, FUJI[0], FUJI[1])).toBeNull();
+  });
+
+  it("places a tap where the drawn volcano marker sits after rotation", () => {
+    const volcano = item("volcano:fuji");
+    const rotate: [number, number] = [-138, -35];
+    const projection = makeProjection(W, H, { rotate, scale: BASE * 6, base: BASE });
+    const screen = lonLatScreen(projection, volcano.anchor[0], volcano.anchor[1]);
+    expect(screen).not.toBeNull();
+    const hit = hitTest(volcano, projection, screen![0], screen![1]);
+    expect(hit).toEqual({ status: "correct" });
+  });
+});
+
 describe("view helpers", () => {
   it("clampScale keeps zoom between 0.9x and 8x of base", () => {
     expect(clampScale(1, 100)).toBe(90);
@@ -174,11 +257,29 @@ describe("view helpers", () => {
 });
 
 describe("atlas", () => {
-  it("has unique ids and every quiz item has a usable anchor", () => {
+  it("accepts the shipped atlas and matches the place count the README states", () => {
+    expect(() => parseAtlas(rawJson)).not.toThrow();
+    const claimed = readFileSync(new URL("../../README.md", import.meta.url), "utf8").match(/(\d+) places/);
+    expect(claimed, 'README must state the place count as "N places"').not.toBeNull();
+    expect(world.items.length).toBe(Number(claimed?.[1]));
     const ids = new Set(world.items.map((i) => i.id));
     expect(ids.size).toBe(world.items.length);
-    for (const i of world.items) {
-      expect(Number.isFinite(i.anchor[0]) && Number.isFinite(i.anchor[1])).toBe(true);
-    }
+  });
+
+  it("rejects a malformed atlas and names the rebuild", () => {
+    expect(() => parseAtlas(null)).toThrow(/atlas\.json \(root\): expected an object\. Rebuild src\/data\/atlas\.json with npm run build:atlas\./);
+    expect(() => parseAtlas({})).toThrow(/atlas\.json land: expected a non-empty array/);
+
+    const brokenGeom = structuredClone(rawJson) as { land: { geometry: unknown }[] };
+    brokenGeom.land[0].geometry = { type: "LineString", coordinates: [] };
+    expect(() => parseAtlas(brokenGeom)).toThrow(/atlas\.json land\[0\]\.geometry\.type: expected "Polygon" or "MultiPolygon"/);
+
+    const badAnchor = structuredClone(rawJson) as { peaks: { anchor: number[] }[] };
+    badAnchor.peaks[0].anchor = [999, 0];
+    expect(() => parseAtlas(badAnchor)).toThrow(/atlas\.json peaks\[0\]\.anchor\[0\]: longitude must be a finite number from -180 to 180/);
+
+    const duplicate = structuredClone(rawJson) as { rivers: { id: string }[] };
+    duplicate.rivers[1].id = duplicate.rivers[0].id;
+    expect(() => parseAtlas(duplicate)).toThrow(/atlas\.json rivers: duplicate id "/);
   });
 });

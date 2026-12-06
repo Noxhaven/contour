@@ -19,7 +19,6 @@ const mk = (id: string, kind: Item["kind"] = "country"): Item => ({ id, kind, na
 const A = mk("a");
 const B = mk("b");
 
-/** Deterministic random numbers that cycle through a list. */
 const seq = (...values: number[]) => {
   let i = 0;
   return () => values[i++ % values.length];
@@ -110,6 +109,71 @@ describe("parseMemory", () => {
     expect(parseMemory(JSON.stringify(saved))).toEqual(saved);
     expect(parseMemory('{"byId":{"a":{"c":1,"w":0}}}')).toEqual({ byId: { a: { c: 1, w: 0 } }, bestStreak: 0, streak: 0, rounds: 0 });
   });
+
+  it("rejects non-object byId payloads (arrays, primitives, null)", () => {
+    expect(parseMemory('{"byId":[]}')).toBe(EMPTY);
+    expect(parseMemory('{"byId":"oops"}')).toBe(EMPTY);
+    expect(parseMemory('{"byId":123}')).toBe(EMPTY);
+    expect(parseMemory('{"byId":true}')).toBe(EMPTY);
+  });
+
+  it("drops malformed, negative, fractional, or prototype-polluting stat entries", () => {
+    const payload = JSON.stringify({
+      byId: {
+        a: { c: 2, w: 1 },
+        badType: { c: "2", w: 0 },
+        neg: { c: 1, w: -3 },
+        frac: { c: 1.5, w: 0 },
+        missing: { c: 1 },
+        nullEntry: null,
+        arr: [1, 2],
+      },
+      bestStreak: "bad",
+      streak: -4,
+      rounds: 2.5,
+    });
+    const parsed = parseMemory(payload);
+    expect(parsed).toEqual({
+      byId: { a: { c: 2, w: 1 } },
+      bestStreak: 0,
+      streak: 0,
+      rounds: 0,
+    });
+    const protoParsed = parseMemory('{"byId":{"__proto__":{"c":1,"w":0},"constructor":{"c":1,"w":0},"a":{"c":1,"w":0}}}');
+    expect(Object.keys(protoParsed.byId)).toEqual(["a"]);
+    expect(Object.getPrototypeOf(protoParsed.byId)).toBe(Object.prototype);
+  });
+
+  it("drops corrupt stats so sampling never sees NaN weights", () => {
+    expect(parseMemory('{"byId":{"a":{"c":"x","w":0}}}')).toEqual(EMPTY);
+    expect(parseMemory('{"byId":{"a":{"c":1,"w":NaN}}}')).toEqual({ byId: {}, bestStreak: 0, streak: 0, rounds: 0 });
+    expect(parseMemory('{"byId":{"good":{"c":2,"w":1},"bad":{"c":-1,"w":0}}}')).toEqual({
+      byId: { good: { c: 2, w: 1 } },
+      bestStreak: 0,
+      streak: 0,
+      rounds: 0,
+    });
+    const m = parseMemory('{"byId":{"a":{"c":1,"w":0}},"bestStreak":null,"streak":-3,"rounds":"nope"}');
+    expect(m).toEqual({ byId: { a: { c: 1, w: 0 } }, bestStreak: 0, streak: 0, rounds: 0 });
+    expect(weightedSample([A, B], m, 1, () => 0)).toEqual([A]);
+  });
+
+  it("keeps weights positive and finite and bestStreak >= streak for arbitrary corrupt inputs", () => {
+    const corrupt = [
+      '{"byId":{"a":{"c":1,"w":"bad"},"b":{"c":1,"w":-10}}}',
+      '{"byId":{"a":{"c":null,"w":null}}}',
+      '{"byId":{},"streak":4,"bestStreak":1}',
+    ];
+    for (const raw of corrupt) {
+      const m = parseMemory(raw);
+      expect(m.bestStreak).toBeGreaterThanOrEqual(m.streak);
+      for (const item of [A, B]) {
+        const w = weightOf(m, item);
+        expect(Number.isFinite(w) && w > 0).toBe(true);
+      }
+      expect(weightedSample([A, B], m, 2, seq(0.1, 0.9))).toHaveLength(2);
+    }
+  });
 });
 
 describe("weightedSample", () => {
@@ -133,9 +197,7 @@ describe("weightedSample", () => {
     let m: Memory = EMPTY;
     for (let i = 0; i < 6; i++) m = recordAnswer(m, B, false);
     for (let i = 0; i < 6; i++) m = recordAnswer(m, A, true);
-    // weights: A = 1, B = 13. A roll of 0.2 of the total (14) lands in B.
     expect(weightedSample(pool, m, 1, () => 0.2)[0].id).toBe("b");
-    // A roll at the very start lands in A.
     expect(weightedSample(pool, m, 1, () => 0.01)[0].id).toBe("a");
   });
 });

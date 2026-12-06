@@ -36,10 +36,6 @@ const ALIAS_OF_NAME = {
   Somaliland: "Somalia",
 };
 
-const CONTINENT_OVERRIDE = {
-  // Physical-geography split is applied at hit time for Russia and Turkey.
-};
-
 const MICROS = [
   ["sgp", "Singapore", "Asia", 103.8198, 1.3521],
   ["bhr", "Bahrain", "Asia", 50.5577, 26.0667],
@@ -548,7 +544,7 @@ function main() {
       name,
       rawName,
       label: countryLabel(name),
-      continent: CONTINENT_OVERRIDE[id.toUpperCase()] ?? f.properties.CONTINENT,
+      continent: f.properties.CONTINENT,
       quiz: !SKIP_QUIZ.has(rawName) && !aliasName,
       aliasOfName: aliasName ?? null,
       geometry,
