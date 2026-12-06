@@ -40,17 +40,24 @@ function seamLineSamples(globe, width, height, anchor, lons, lat) {
   return pts;
 }
 
+async function advanceIfLocked(page) {
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  if (await next.isVisible()) {
+    await next.click();
+    await page.waitForTimeout(450);
+  }
+}
+
 async function revealContinent(page, name) {
   for (let attempt = 0; attempt < 14; attempt++) {
-    await page.getByRole("button", { name: "Don't know" }).click();
+    await advanceIfLocked(page);
+    const dontKnow = page.getByRole("button", { name: "Don't know" });
+    await dontKnow.waitFor({ timeout: 15_000 });
+    await dontKnow.click();
     await page.waitForTimeout(700);
     const title = await page.locator("p.font-display").first().textContent();
     if (title?.includes(name)) return;
-    const next = page.getByRole("button", { name: "Next" });
-    if (await next.isVisible()) {
-      await next.click();
-      await page.waitForTimeout(400);
-    }
+    await advanceIfLocked(page);
   }
   throw new Error(`could not reveal ${name}`);
 }
@@ -97,12 +104,24 @@ const viewport = { width: 480, height: 720 };
 const naAnchor = globe.world.continents.find((c) => c.name === "North America")?.anchor ?? [-100, 46];
 
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport });
-await page.goto(base, { waitUntil: "networkidle" });
-await page.getByRole("button", { name: "Start a mixed round" }).waitFor({ timeout: 30_000 });
-await page.getByRole("button", { name: "Continents" }).click();
-await waitForCanvasReady(page);
+const context = await browser.newContext({ viewport });
+await context.addInitScript(() => {
+  try {
+    localStorage.clear();
+  } catch {
+    /* ignore */
+  }
+});
+const page = await context.newPage();
 
+async function startContinentsRound() {
+  await page.goto(base, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Start a mixed round" }).waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Continents" }).click();
+  await waitForCanvasReady(page);
+}
+
+await startContinentsRound();
 const { width: cssW, height: cssH } = await canvasCssSize(page);
 const naLine = seamLineSamples(globe, cssW, cssH, naAnchor, [-125, -115, -105, -95, -85, -75], 49);
 if (naLine.length < 4) throw new Error("not enough North America seam sample points on screen");
@@ -129,11 +148,7 @@ for (const lat of [-89.2, -88, -86.5, -85, -83.5]) {
 }
 if (ataSamples.length < 4) throw new Error("not enough Antarctica seam sample points on screen");
 
-const nextAfterNa = page.getByRole("button", { name: "Next" });
-if (await nextAfterNa.isVisible()) {
-  await nextAfterNa.click();
-  await page.waitForTimeout(450);
-}
+await startContinentsRound();
 await revealContinent(page, "Antarctica");
 const box = await page.locator("canvas").boundingBox();
 if (!box) throw new Error("canvas box missing");
