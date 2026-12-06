@@ -23,6 +23,14 @@ export type Memory = {
 export const EMPTY: Memory = { byId: {}, bestStreak: 0, streak: 0, rounds: 0 };
 export const STORAGE_KEY = "contour-earth-v1";
 
+export const QUESTION_COUNT_OPTIONS = [5, 10, 15, 20, 25, 30] as const;
+export type QuestionCountOption = (typeof QUESTION_COUNT_OPTIONS)[number];
+export type QuestionsChoice = QuestionCountOption | "all";
+/** Full wheel list shown on home (always seven entries). */
+export const PICKER_QUESTION_OPTIONS: QuestionsChoice[] = [...QUESTION_COUNT_OPTIONS, "all"];
+export const DEFAULT_QUESTION_COUNT: QuestionCountOption = 10;
+export const QUESTIONS_PER_QUIZ_KEY = "contour-questions-per-quiz-v1";
+
 export type Rng = () => number;
 
 export function kindsFor(cat: CatId): Kind[] | "all" {
@@ -118,11 +126,85 @@ export function weightedSample(pool: Item[], memory: Memory, count: number, rng:
 
 const MIXED_ORDER: Kind[] = ["country", "river", "sea", "volcano", "lake", "peak", "ocean", "range", "continent", "country"];
 
-export function makeItems(cat: CatId, memory: Memory, items: Item[] = world.items, rng: Rng = Math.random): Item[] {
+/** How many questions a category can fill at most (mixed = one per kind slot). */
+export function maxQuestionsForCat(cat: CatId, items: Item[] = world.items): number {
+  if (cat === "mixed") {
+    let slots = 0;
+    for (const kind of MIXED_ORDER) {
+      if (items.some((item) => item.kind === kind)) slots++;
+    }
+    return slots;
+  }
+  return poolFor(cat, items).length;
+}
+
+export function isQuestionCountOption(value: number): value is QuestionCountOption {
+  return (QUESTION_COUNT_OPTIONS as readonly number[]).includes(value);
+}
+
+/** Options to show in the picker for a topic (numeric steps at or below max, plus All). */
+export function availableQuestionOptions(maxPool: number): QuestionsChoice[] {
+  if (maxPool <= 0) return [DEFAULT_QUESTION_COUNT];
+  const nums = QUESTION_COUNT_OPTIONS.filter((n) => n <= maxPool);
+  if (nums.length === 0) return ["all"];
+  return [...nums, "all"];
+}
+
+/** Parse saved questions-per-quiz preference; invalid values become the default (10). */
+export function parseQuestionsPerQuiz(raw: string | null): QuestionsChoice {
+  if (raw === null) return DEFAULT_QUESTION_COUNT;
+  let value: unknown = raw;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    value = raw;
+  }
+  if (value === "all") return "all";
+  if (typeof value === "number" && isQuestionCountOption(value)) return value;
+  if (typeof value === "string") {
+    if (value === "all") return "all";
+    const n = Number(value);
+    if (Number.isInteger(n) && isQuestionCountOption(n)) return n;
+  }
+  return DEFAULT_QUESTION_COUNT;
+}
+
+/** Snap a stored choice to something valid for the topic pool size. */
+export function clampQuestionsChoice(choice: QuestionsChoice, maxPool: number): QuestionsChoice {
+  if (maxPool <= 0) return DEFAULT_QUESTION_COUNT;
+  const options = availableQuestionOptions(maxPool);
+  if (choice === "all" && options.includes("all")) return "all";
+  if (typeof choice === "number") {
+    if (options.includes(choice)) return choice;
+    const nums = options.filter((o): o is QuestionCountOption => typeof o === "number");
+    if (nums.length) return nums[nums.length - 1];
+  }
+  if (options.includes(DEFAULT_QUESTION_COUNT)) return DEFAULT_QUESTION_COUNT;
+  const first = options[0];
+  return typeof first === "number" ? first : DEFAULT_QUESTION_COUNT;
+}
+
+/** Turn picker choice + category into how many items to draw. */
+export function resolveQuestionCount(choice: QuestionsChoice, cat: CatId, items: Item[] = world.items): number {
+  const maxPool = maxQuestionsForCat(cat, items);
+  if (maxPool <= 0) return 0;
+  if (choice === "all") return maxPool;
+  return Math.min(choice, maxPool);
+}
+
+export function makeItems(
+  cat: CatId,
+  memory: Memory,
+  items: Item[] = world.items,
+  rng: Rng = Math.random,
+  count: number = DEFAULT_QUESTION_COUNT,
+): Item[] {
   if (cat === "mixed") {
     const used = new Set<string>();
     const out: Item[] = [];
+    const limit = Math.min(Math.max(1, count), MIXED_ORDER.length);
     for (const kind of MIXED_ORDER) {
+      if (out.length >= limit) break;
       const pool = items.filter((item) => item.kind === kind && !used.has(item.id));
       const [one] = weightedSample(pool, memory, 1, rng);
       if (!one) continue;
@@ -132,7 +214,8 @@ export function makeItems(cat: CatId, memory: Memory, items: Item[] = world.item
     return out;
   }
   const pool = poolFor(cat, items);
-  return weightedSample(pool, memory, Math.min(10, pool.length), rng);
+  const n = Math.min(Math.max(1, count), pool.length);
+  return weightedSample(pool, memory, n, rng);
 }
 
 export function accuracy(memory: Memory, items: Item[]) {

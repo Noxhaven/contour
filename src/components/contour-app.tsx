@@ -19,18 +19,23 @@ import {
 } from "@/lib/globe";
 import {
   EMPTY,
+  QUESTIONS_PER_QUIZ_KEY,
   STORAGE_KEY,
   accuracy,
   makeItems,
   parseMemory,
+  parseQuestionsPerQuiz,
   poolFor,
   recordAnswer,
   recordReveal,
   recordRoundDone,
+  resolveQuestionCount,
   resultLine,
   type CatId,
   type Memory,
+  type QuestionsChoice,
 } from "@/lib/quiz";
+import { QuestionsPerQuizPicker } from "@/components/questions-per-quiz-picker";
 import { leaveRoundUiState, resetGlobeView } from "@/lib/navigation";
 
 
@@ -118,17 +123,34 @@ export function ContourApp() {
   const [lock, setLock] = useState<Lock | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [review, setReview] = useState<Item | null>(null);
+  const [questionsPerQuiz, setQuestionsPerQuiz] = useState<QuestionsChoice>(10);
+  const [pickerEngaged, setPickerEngaged] = useState(false);
+  const [prefsHydrated, setPrefsHydrated] = useState(false);
 
   useEffect(() => {
     let raw: string | null = null;
+    let qRaw: string | null = null;
     try {
       raw = localStorage.getItem(STORAGE_KEY);
+      qRaw = localStorage.getItem(QUESTIONS_PER_QUIZ_KEY);
     } catch {
       raw = null;
+      qRaw = null;
     }
     setMemory(parseMemory(raw));
+    setQuestionsPerQuiz(parseQuestionsPerQuiz(qRaw));
     setHydrated(true);
+    setPrefsHydrated(true);
   }, []);
+
+  useEffect(() => {
+    if (!prefsHydrated) return;
+    try {
+      localStorage.setItem(QUESTIONS_PER_QUIZ_KEY, JSON.stringify(questionsPerQuiz));
+    } catch {
+      // ignore storage errors
+    }
+  }, [questionsPerQuiz, prefsHydrated]);
 
   useEffect(() => {
     let cancelled = false;
@@ -199,6 +221,7 @@ export function ContourApp() {
     }
     const projection = makeProjection(width, height, view);
     drawScene(ctx, width, height, projection, sceneRef.current);
+    canvas.dataset.rotateLon = view.rotate[0].toFixed(4);
     const label = labelRef.current;
     const anchor = labelAnchor.current;
     if (label) {
@@ -264,9 +287,9 @@ export function ContourApp() {
 
   useEffect(() => {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    spinning.current = phase === "home" && !reduced;
+    spinning.current = phase === "home" && !reduced && !pickerEngaged;
     kickRef.current();
-  }, [phase]);
+  }, [phase, pickerEngaged]);
 
   const current = round?.items[round.index] ?? null;
   const highlight = phase === "play" ? (lock?.item ?? null) : review;
@@ -301,7 +324,8 @@ export function ContourApp() {
   }
 
   function start(cat: CatId, items?: Item[]) {
-    const next = items ?? makeItems(cat, memory);
+    const count = resolveQuestionCount(questionsPerQuiz, cat);
+    const next = items ?? makeItems(cat, memory, world.items, Math.random, count);
     if (!next.length) return;
     setRound({ cat, items: next, index: 0, turns: [] });
     setLock(null);
@@ -571,7 +595,7 @@ export function ContourApp() {
         <p className="text-sm text-muted">
           {phase === "play" && round ? (
             <>
-              <span className="text-fg">
+              <span className="text-fg" data-testid="round-score">
                 {liveCorrect}/{round.items.length}
               </span>
               <span className="px-2" aria-hidden="true">
@@ -586,7 +610,12 @@ export function ContourApp() {
       </header>
       {card}
       <div ref={wrapRef} className="relative min-h-0 flex-1">
-        <canvas ref={canvasRef} className="h-full w-full touch-none" aria-label="Unlabeled globe. Drag to turn the Earth, then tap your answer." />
+        <canvas
+          ref={canvasRef}
+          data-testid="globe-canvas"
+          className="h-full w-full touch-none"
+          aria-label="Unlabeled globe. Drag to turn the Earth, then tap your answer."
+        />
         <div
           ref={labelRef}
           className="pointer-events-none absolute top-0 left-0 z-10 rounded-full bg-paper px-3 py-1 font-display text-sm text-ink opacity-0"
@@ -616,7 +645,16 @@ export function ContourApp() {
       <footer className="safe-b max-h-[42%] overflow-y-auto px-4">
         {phase === "home" && (
           <div className="flex flex-col gap-3">
-            <button type="button" onClick={() => start("mixed")} className="h-12 rounded-full bg-brass font-medium text-brass-ink">
+            <QuestionsPerQuizPicker
+              value={questionsPerQuiz}
+              onChange={setQuestionsPerQuiz}
+              onEngageChange={setPickerEngaged}
+            />
+            <button
+              type="button"
+              onClick={() => start("mixed")}
+              className="h-12 rounded-full bg-brass font-medium text-brass-ink"
+            >
               Start a mixed round
             </button>
             <div className="flex gap-2 overflow-x-auto pb-1">

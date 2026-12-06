@@ -3,12 +3,18 @@ import { world, type Item } from "@/lib/globe";
 import {
   EMPTY,
   accuracy,
+  availableQuestionOptions,
+  clampQuestionsChoice,
+  PICKER_QUESTION_OPTIONS,
   makeItems,
+  maxQuestionsForCat,
   parseMemory,
+  parseQuestionsPerQuiz,
   poolFor,
   recordAnswer,
   recordReveal,
   recordRoundDone,
+  resolveQuestionCount,
   resultLine,
   weightOf,
   weightedSample,
@@ -199,6 +205,56 @@ describe("weightedSample", () => {
     for (let i = 0; i < 6; i++) m = recordAnswer(m, A, true);
     expect(weightedSample(pool, m, 1, () => 0.2)[0].id).toBe("b");
     expect(weightedSample(pool, m, 1, () => 0.01)[0].id).toBe("a");
+  });
+});
+
+describe("parseQuestionsPerQuiz", () => {
+  it("defaults invalid or missing values to 10", () => {
+    expect(parseQuestionsPerQuiz(null)).toBe(10);
+    expect(parseQuestionsPerQuiz("")).toBe(10);
+    expect(parseQuestionsPerQuiz("99")).toBe(10);
+    expect(parseQuestionsPerQuiz('{"n":7}')).toBe(10);
+    expect(parseQuestionsPerQuiz("7")).toBe(10);
+  });
+
+  it("accepts standard counts and All", () => {
+    expect(parseQuestionsPerQuiz("5")).toBe(5);
+    expect(parseQuestionsPerQuiz("10")).toBe(10);
+    expect(parseQuestionsPerQuiz(JSON.stringify(15))).toBe(15);
+    expect(parseQuestionsPerQuiz('"all"')).toBe("all");
+    expect(parseQuestionsPerQuiz(JSON.stringify("all"))).toBe("all");
+  });
+});
+
+describe("question count helpers", () => {
+  it("shows seven stable picker values on home", () => {
+    expect(PICKER_QUESTION_OPTIONS).toEqual([5, 10, 15, 20, 25, 30, "all"]);
+  });
+
+  it("hides picker steps above the topic pool", () => {
+    expect(availableQuestionOptions(5)).toEqual([5, "all"]);
+    expect(availableQuestionOptions(12)).toEqual([5, 10, "all"]);
+    expect(availableQuestionOptions(100)).toEqual([5, 10, 15, 20, 25, 30, "all"]);
+  });
+
+  it("clamps a stored choice to the topic", () => {
+    expect(clampQuestionsChoice(30, 5)).toBe(5);
+    expect(clampQuestionsChoice(10, 200)).toBe(10);
+    expect(clampQuestionsChoice("all", 5)).toBe("all");
+  });
+
+  it("resolves All to the full pool without repeats in the round", () => {
+    const n = resolveQuestionCount("all", "oceans");
+    expect(n).toBe(maxQuestionsForCat("oceans"));
+    const round = makeItems("oceans", EMPTY, world.items, Math.random, n);
+    expect(round).toHaveLength(n);
+    expect(new Set(round.map((i) => i.id)).size).toBe(n);
+  });
+
+  it("builds exactly N questions for a category", () => {
+    const items = makeItems("countries", EMPTY, world.items, Math.random, 5);
+    expect(items).toHaveLength(5);
+    expect(new Set(items.map((i) => i.id)).size).toBe(5);
   });
 });
 
