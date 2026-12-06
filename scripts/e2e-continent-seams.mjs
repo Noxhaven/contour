@@ -54,6 +54,20 @@ function isPaleGreenOutline(rgba) {
   return g >= 155 && g > r + 8 && b >= 125 && r >= 100 && r <= 195;
 }
 
+function isDarkBaseInk(rgba) {
+  const [r, g, b, a] = rgba;
+  if (a < 160) return false;
+  return Math.max(r, g, b) < 105 && r >= 40 && r <= 75;
+}
+
+function colorDist3(a, b) {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function matchesPaleGreenStroke(rgba) {
+  return isPaleGreenOutline(rgba) || colorDist3(rgba, PALE_GREEN) < 28;
+}
+
 function isBrighterThanPaleGreen(rgba) {
   const [r, g, b, a] = rgba;
   if (a < 180) return false;
@@ -194,19 +208,31 @@ async function startContinentsRound() {
 
 await startContinentsRound();
 const { width: cssW, height: cssH } = await canvasCssSize(page);
-const naLine = seamLineSamples(globe, cssW, cssH, naAnchor, [-125, -115, -105, -95, -85, -75], 49);
-if (naLine.length < 4) throw new Error("not enough North America seam sample points on screen");
+const maxZoom = 8;
 
 await revealContinent(page, "North America");
-const naPixels = await readCanvasPixels(page, naLine);
-let naFill = 0;
+await zoomToMax(page);
+const na49West = seamLineSamples(
+  globe,
+  cssW,
+  cssH,
+  naAnchor,
+  [-125, -120, -115, -110, -105],
+  49,
+  maxZoom,
+);
+if (na49West.length < 3) throw new Error("not enough western US–Canada 49th sample points");
+const naPixels = await readCanvasPixels(page, na49West);
+let naBorder = 0;
 for (const px of naPixels) {
-  if (isExtraBrightGreenSeam(px)) throw new Error(`North America 49th-parallel seam stroke at rgb(${px.join(",")})`);
-  if (isHighlightFill(px)) naFill++;
+  if (isExtraBrightGreenSeam(px)) throw new Error(`North America 49th bright sliver at rgb(${px.join(",")})`);
+  if (isDarkBaseInk(px)) throw new Error(`North America 49th dark base ink at rgb(${px.join(",")})`);
+  if (matchesPaleGreenStroke(px)) naBorder++;
 }
-if (naFill < Math.floor(naLine.length * 0.55)) {
-  throw new Error(`North America seam samples expected mostly highlight fill, got ${naFill}/${naLine.length}`);
+if (naBorder < 2) {
+  throw new Error(`North America 49th expected pale-green border pixels, got ${naBorder}/${naPixels.length}`);
 }
+const naFill = naBorder;
 
 const ataBase = Math.min(cssW, cssH) * 0.46;
 const ataProjection = globe.makeProjection(cssW, cssH, { rotate: [180, 72], scale: ataBase, base: ataBase });
@@ -252,6 +278,6 @@ const africaRow = await readRowPixels(page, 0.52, 0.28, 0.72);
 const africaSamples = assertMainStyleRow(africaRow, "Africa Cameroon/CAR");
 
 console.log(
-  `continent-seams-ok:na=${naFill}/${naLine.length},ata=${ataSamples.length},eu=${euSamples},asia=${asiaSamples},af=${africaSamples}`,
+  `continent-seams-ok:na49=${naFill}/${na49West.length},ata=${ataSamples.length},eu=${euSamples},asia=${asiaSamples},af=${africaSamples}`,
 );
 await browser.close();

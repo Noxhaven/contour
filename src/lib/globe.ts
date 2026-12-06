@@ -462,15 +462,6 @@ function isAntimeridianCutEdge(a: LonLat, b: LonLat): boolean {
   return Math.min(a[1], b[1]) < -80;
 }
 
-/** Shared US–Canada border along ~49°N (continent reveal should not stroke it as internal highlight). */
-export function isUsCanadaFortyNinthEdge(a: LonLat, b: LonLat): boolean {
-  if (Math.abs(a[1] - 49) > 0.45 || Math.abs(b[1] - 49) > 0.45) return false;
-  if (Math.abs(a[1] - b[1]) > 0.25) return false;
-  const midLon = (a[0] + b[0]) / 2;
-  if (midLon < -141 || midLon > -89) return false;
-  return Math.abs(b[0] - a[0]) > 0.2;
-}
-
 type EdgeSkip = (a: LonLat, b: LonLat) => boolean;
 
 function densify(line: LonLat[], edgeSkip?: EdgeSkip): LonLat[] {
@@ -1109,10 +1100,6 @@ function packGeomForContinent(country: Country, geometry: Geom, continentName: s
   return meshes;
 }
 
-function highlightStrokeEdgeSkip(continentName: string): EdgeSkip | undefined {
-  return continentName === "North America" ? isUsCanadaFortyNinthEdge : undefined;
-}
-
 /** Land meshes for one split country (Russia / Turkey) on a continent highlight. */
 export function countryContinentHighlightMeshes(countryId: string, continentName: string): Float32Array[] {
   const country = world.countries.find((c) => c.id === countryId);
@@ -1130,21 +1117,6 @@ export function continentHighlightMeshes(continentName: string): Float32Array[] 
       continue;
     }
     if (continentOf(c, c.anchor) === continentName) meshes.push(...(countryMesh.get(c.id) ?? []));
-  }
-  return meshes;
-}
-
-/** Highlight outline meshes; skips artificial / internal seams (dateline cut, US–Canada 49th on NA). */
-export function continentHighlightStrokeMeshes(continentName: string): Float32Array[] {
-  const edgeSkip = highlightStrokeEdgeSkip(continentName);
-  const meshes: Float32Array[] = [];
-  for (const c of world.countries) {
-    if (c.aliasOf) continue;
-    if (splitCountryNeedsContinentMesh(c)) {
-      meshes.push(...packGeomForContinent(c, c.geometry, continentName, edgeSkip));
-      continue;
-    }
-    if (continentOf(c, c.anchor) === continentName) meshes.push(...packGeom(c.geometry, edgeSkip));
   }
   return meshes;
 }
@@ -1552,8 +1524,7 @@ function paintHighlight(ctx: CanvasRenderingContext2D, eye: Eye, _projection: Ge
   if (item.kind === "continent") {
     const meshes = continentHighlightMeshes(item.name);
     fillGeomFast(ctx, meshes, eye, fill);
-    const strokes = continentHighlightStrokeMeshes(item.name);
-    strokeGeomFast(ctx, strokes, eye, 1.6, stroke);
+    strokeGeomFast(ctx, meshes, eye, 1.6, stroke);
     return;
   }
 
