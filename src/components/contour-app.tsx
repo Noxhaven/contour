@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Compass, Droplets, Flag, Flame, Globe, Minus, Mountain, Plus, RotateCcw, Shuffle, Spline, Waves } from "lucide-react";
+import { Compass, Droplets, Flag, Flame, Globe, Home, Minus, Mountain, Plus, RotateCcw, Shuffle, Spline, Waves } from "lucide-react";
 import {
   clampScale,
   dragRotate,
@@ -30,6 +30,7 @@ import {
   type CatId,
   type Memory,
 } from "@/lib/quiz";
+import { leaveRoundUiState, resetGlobeView } from "@/lib/navigation";
 
 
 
@@ -295,11 +296,15 @@ export function ContourApp() {
   }
 
   function goHome() {
-    setPhase("home");
-    setRound(null);
-    setLock(null);
-    setNote(null);
-    setReview(null);
+    const next = leaveRoundUiState();
+    setPhase(next.phase);
+    setRound(next.round);
+    setLock(next.lock);
+    setNote(next.note);
+    setReview(next.review);
+    flight.current = null;
+    resetGlobeView(viewRef.current);
+    kickRef.current();
   }
 
   function answer(x: number, y: number) {
@@ -526,9 +531,18 @@ export function ContourApp() {
   return (
     <main className="flex h-dvh flex-col overflow-hidden bg-bg text-fg select-none">
       <header className="flex items-center justify-between gap-3 px-4 pt-3 pb-2">
-        <button type="button" onClick={goHome} className="font-display text-xl leading-none text-fg">
-          Contour
-        </button>
+        {phase === "home" ? (
+          <p className="font-display text-xl leading-none text-fg">Contour</p>
+        ) : (
+          <button
+            type="button"
+            onClick={goHome}
+            className="flex h-11 shrink-0 items-center gap-2 rounded-full bg-surface px-4 text-sm font-medium text-fg"
+          >
+            <Home className="size-5 text-brass" aria-hidden="true" />
+            Home
+          </button>
+        )}
         <p className="text-sm text-muted">
           {phase === "play" && round ? (
             <>
